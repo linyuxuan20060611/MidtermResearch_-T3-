@@ -125,8 +125,10 @@ class Denoiser(nn.Module):
         return self.predict(hidden)
 
 
-def corrupt(clean, step, rng):
+def corrupt(clean, step, rng, trace=None):
     first = torch.randint(1, STEPS + 1, clean.shape, device=clean.device, generator=rng)
+    if trace is not None:
+        trace["first"] = first[trace["index"]].tolist()
     missing = first <= step[:, None]
     return clean.masked_fill(missing, MASK), missing
 
@@ -188,24 +190,30 @@ def restore(model, noisy, step, rng, once=False, trace=None):
             reveal &= torch.rand(x.shape, device=x.device, generator=rng) < 1 / t
         x = torch.where(reveal, draw(model(x, time), rng), x)
         if trace is not None:
-            trace.append(x.clone())
+            trace.append(x)
         if once:
             break
     return x
 
 
+def contour_pairs(clean, mask, pred):
+    # 只取原谱里至少一端被遮住的相邻音对。pred 可以含多种填法。
+    notes = np.flatnonzero(clean < REST)
+    use = mask[notes[:-1]] | mask[notes[1:]]
+    a, b = notes[:-1][use], notes[1:][use]
+    left, right = pred[..., a], pred[..., b]
+    kept = (left < REST) & (right < REST)
+    correct = kept & (np.sign(right - left) == np.sign(clean[b] - clean[a]))
+    return a, b, kept, correct
+
+
 def measure(clean, mask, pred):
     onset = (clean < REST) & mask
-    old = np.flatnonzero(clean < REST)
-    a, b = old[:-1], old[1:]
-    use = mask[a] | mask[b]
-    direction = np.sign(clean[b] - clean[a])
-    got = (pred[a] < REST) & (pred[b] < REST)
-    same = np.sign(pred[b] - pred[a]) == direction
+    a, _, _, correct = contour_pairs(clean, mask, pred)
     return np.array([
         ((pred == clean) & mask).sum(), mask.sum(),
         ((pred == clean) & onset).sum(), onset.sum(),
-        (use & got & same).sum(), use.sum()
+        correct.sum(), len(a)
     ], dtype=int)
 
 
@@ -234,35 +242,62 @@ def summarize_sequences(sequences):
     )
 
 
-def evaluate(model, train, test, rows):
-    device = test.device
+def predict(model, train, noisy, step, rep, method, trace=None):
+    rng = torch.Generator(device=noisy.device).manual_seed(40200 + rep)
+    if method in ("unigram", "position"):
+        # 随机填充统计所有格，按位置填充分开统计每四格中的相同位置。
+        period = 4 if method == "position" else 1
+        samples = torch.empty_like(noisy)
+        for i in range(period):
+            freq = torch.bincount(train[:, i::period].flatten(), minlength=MASK).float()
+            part = samples[:, i::period]
+            part[:] = torch.multinomial(freq, part.numel(), True, generator=rng).reshape(part.shape)
+        return torch.where(noisy == MASK, samples, noisy)
+
+    if method not in ("diffusion", "one_pass"):
+        raise ValueError(method)
+    batches = []
+    for i, batch in enumerate(noisy.split(128)):
+        path = [] if trace is not None and i == trace["index"] // 128 else None
+        batches.append(restore(model, batch, step, rng, once=method == "one_pass", trace=path))
+        if path is not None:
+            trace["reverse"] = [x[trace["index"] % 128].tolist() for x in [batch, *path]]
+    return torch.cat(batches)
+
+
+def trial(model, train, test, step, rep, methods, trace=None):
+    rng = torch.Generator(device=test.device).manual_seed(30100 + rep)
+    steps = torch.full((len(test),), step, device=test.device)
+    noisy, mask = corrupt(test, steps, rng, trace)
+    predictions = {}
+    for method in methods:
+        path = trace if method == "diffusion" else None
+        predictions[method] = predict(model, train, noisy, step, rep, method, path).cpu().numpy()
+    return mask.cpu().numpy(), predictions
+
+
+def score_model(model, train, test, rows):
     clean = test.cpu().numpy()
-    frequencies = torch.bincount(train.flatten(), minlength=MASK).float()
     groups = np.array([row[0] for row in rows])
     results = []
     examples = {}
     for step in LEVELS:
         for rep in range(3):
-            rng = torch.Generator(device=device).manual_seed(30100 + rep)
-            noisy, missing = corrupt(test, torch.full((len(test),), step, device=device), rng)
-            mask = missing.cpu().numpy()
-            methods = {}
-            for method in ("unigram", "one_pass", "diffusion"):
-                rng = torch.Generator(device=device).manual_seed(40200 + rep)
-                if method == "unigram":
-                    samples = torch.multinomial(frequencies, test.numel(), True, generator=rng).reshape(test.shape)
-                    pred = torch.where(missing, samples, noisy)
-                else:
-                    pred = torch.cat([restore(model, x, step, rng, method == "one_pass") for x in noisy.split(128)])
-                pred = pred.cpu().numpy()
-                counts = metrics(clean, mask, pred)
-                if method == "diffusion" and rep == 0:
-                    examples[step] = (mask, pred)
-                methods[method] = counts
+            mask, predictions = trial(model, train, test, step, rep, ("unigram", "one_pass", "diffusion"))
+            if rep == 0:
+                examples[step] = (mask, predictions["diffusion"])
+            methods = {name: metrics(clean, mask, pred) for name, pred in predictions.items()}
             for region in ("all", *REGIONS):
                 selected = (groups == region) if region != "all" else slice(None)
                 results.append(dict(step=step, repeat=rep, region=region,
                                     counts={name: value[selected].sum(axis=0).tolist() for name, value in methods.items()}))
+    return results, examples
+
+
+def evaluate(model, train, test, rows):
+    results, examples = score_model(model, train, test, rows)
+    device = test.device
+    clean = test.cpu().numpy()
     rng = torch.Generator(device=device).manual_seed(50301)
     full = torch.full((256, LENGTH), MASK, device=device, dtype=torch.long)
     generated = torch.cat([restore(model, batch, STEPS, rng) for batch in full.split(128)]).cpu().numpy()

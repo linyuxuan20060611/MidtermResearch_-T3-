@@ -5,14 +5,7 @@ from importlib.resources import files
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-from matplotlib import font_manager
 import numpy as np
-import verovio
-
-from listen_data import comparison
 
 REST, HOLD = 128, 129
 KEYS = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
@@ -126,6 +119,9 @@ def measure_totals(records, region, step, method):
 
 
 def set_type(font=None):
+    import matplotlib.pyplot as plt
+    from matplotlib import font_manager
+
     candidates = [Path("C:/Windows/Fonts/msyh.ttc"),
                   Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
                   Path("/System/Library/Fonts/STHeiti Medium.ttc")]
@@ -142,6 +138,8 @@ def set_type(font=None):
 
 
 def curves(summary, out):
+    import matplotlib.pyplot as plt
+
     fig, axes = plt.subplots(1, 2, figsize=(8.4, 3.0), layout="constrained")
     rates = [20, 50, 80]
     markers = {"diffusion": "o", "one_pass": "D", "unigram": "s"}
@@ -160,6 +158,8 @@ def curves(summary, out):
 
 
 def rolls(example, out):
+    import matplotlib.pyplot as plt
+
     ref = np.array(example["ref"])
     tracks = [("原谱", ref, None)]
     for t in ("4", "10", "16"):
@@ -188,7 +188,38 @@ def rolls(example, out):
     plt.close(fig)
 
 
+def load_examples(root):
+    summary = json.loads((root / "experiment.json").read_text(encoding="utf-8"))
+    with np.load(root / "sequences.npz") as data:
+        generated = data["generated"][summary["selected"]].tolist()
+    music = dict(examples=summary["examples"], generated=generated)
+    trace = root / "checks/trace.json"
+    if trace.exists():
+        music["trace"] = json.loads(trace.read_text(encoding="utf-8"))
+    order = root / "checks/generation.npz"
+    if order.exists():
+        with np.load(order) as data:
+            music["comparison"] = {name: data[name][8].tolist() for name in ("parallel", "serial")}
+    return summary, music
+
+
+def tracks(music):
+    for example in music["examples"]:
+        region = example["region"]
+        yield region + "_original", example["ref"]
+        for step, values in example["variants"].items():
+            yield f"{region}_reconstruction_{int(step) * 5:02d}", values["pred"]
+    for suffix, tokens in zip("AB", music["generated"]):
+        yield "generated_" + suffix, tokens
+    for method, tokens in music.get("comparison", {}).items():
+        yield "sampling_" + method, tokens
+
+
 def main():
+    import matplotlib
+    import verovio
+
+    matplotlib.use("Agg")
     cli = argparse.ArgumentParser()
     cli.add_argument("--results", type=Path, default=Path("results"))
     cli.add_argument("--out", type=Path, default=Path("appendix"))
@@ -196,32 +227,23 @@ def main():
     args = cli.parse_args()
     out = args.out
     out.mkdir(parents=True, exist_ok=True)
-    summary = json.loads((args.results / "experiment.json").read_text(encoding="utf-8"))
-    generated = np.load(args.results / "sequences.npz")["generated"]
+    summary, music = load_examples(args.results)
     toolkit = verovio.toolkit()
     toolkit.setResourcePath(str(files("verovio").joinpath("data")))
     toolkit.setOptions({"adjustPageHeight": True, "pageWidth": 1100, "scale": 49,
                         "pageMarginTop": 4, "pageMarginBottom": 4,
                         "pageMarginLeft": 15, "pageMarginRight": 15, "breaks": "none",
                         "header": "none", "footer": "none"})
-    examples = {}
-    for example in summary["examples"]:
-        region = example["region"]
-        examples[f"{region}_original"] = example["ref"]
-        for step, values in example["variants"].items():
-            examples[f"{region}_reconstruction_{int(step) * 5:02d}"] = values["pred"]
-    for suffix, index in zip(("A", "B"), summary["selected"]):
-        examples[f"generated_{suffix}"] = generated[index]
-    if (args.results / "checks/generation.npz").exists():
-        for method, tokens in comparison(args.results).items():
-            examples["sampling_" + method] = tokens
-    for name, tokens in examples.items():
+    for name, tokens in tracks(music):
         score = out / (name + ".musicxml")
         make_score(tokens, score)
         make_audio(tokens, out / (name + ".wav"))
         if not toolkit.loadData(score.read_text(encoding="utf-8")):
             raise ValueError(f"Could not render {score}")
         (out / (name + ".svg")).write_text(toolkit.renderToSVG(1), encoding="utf-8")
+    if "trace" in music:
+        data = json.dumps(music, ensure_ascii=False, separators=(",", ":"))
+        (out / "listen-data.js").write_text("const music = " + data + ";\n", encoding="utf-8")
     set_type(args.font)
     curves(summary, out)
     for example in summary["examples"]:
