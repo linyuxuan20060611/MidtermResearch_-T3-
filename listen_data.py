@@ -1,4 +1,4 @@
-"""Bundle just the displayed sequences so that listen.html works over file://."""
+import argparse
 import json
 from pathlib import Path
 
@@ -14,5 +14,14 @@ def bundle(root):
     return "const music = " + json.dumps(content, ensure_ascii=False, separators=(",", ":")) + ";\n"
 
 
+def main():
+    cli = argparse.ArgumentParser()
+    cli.add_argument("--results", type=Path, default=Path("results"))
+    cli.add_argument("--out", type=Path, default=Path("appendix"))
+    args = cli.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "listen-data.js").write_text(bundle(args.results), encoding="utf-8")
+
+
 if __name__ == "__main__":
-    Path("appendix/listen-data.js").write_text(bundle(Path("results")), encoding="utf-8")
+    main()

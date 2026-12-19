@@ -1,3 +1,2 @@
-# CPU 补充分析的实测版本（Python 3.11）。原始 CUDA 训练版本见 README。
 numpy==2.1.3
 torch==2.9.0

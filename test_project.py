@@ -1,4 +1,3 @@
-"""Run from the project root with python -m unittest -v. No network or data ZIPs."""
 import csv
 import hashlib
 import json
@@ -43,20 +42,18 @@ class Metrics(unittest.TestCase):
     def test_leaving_out_the_turn_loses_two_edges(self):
         y = np.array([74, 72, 74])
         m = np.array([False, True, False])
-        self.assertEqual(pair_counts(y, m, np.array([74, ex.HOLD, 74])), [2, 0, 0, 0, 0, 0])
-        self.assertEqual(pair_counts(y, m, np.array([74, 70, 74])), [2, 0, 2, 2, 0, 0])
+        np.testing.assert_array_equal(pair_counts(y, m, np.array([74, ex.HOLD, 74])), [2, 0, 0, 0, 0, 0])
+        np.testing.assert_array_equal(pair_counts(y, m, np.array([74, 70, 74])), [2, 0, 2, 2, 0, 0])
 
     def test_extra_note_changes_adjacency(self):
         y, x = np.array([72, ex.HOLD, 69]), np.array([76, 80, 69])
         mask = np.ones(3, dtype=bool)
-        self.assertEqual(pair_counts(y, mask, x), [1, 1, 1, 1, 1, 1])
+        np.testing.assert_array_equal(pair_counts(y, mask, x), [1, 1, 1, 1, 1, 1])
         self.assertEqual(ex.measure(y, mask, x)[4:].tolist(), [1, 1])
         mask[:] = False
-        self.assertEqual(pair_counts(y, mask, x), [0]*6)
+        np.testing.assert_array_equal(pair_counts(y, mask, x), [0] * 6)
 
     def test_paired_draws_keep_whole_songs(self):
-        # Two windows of one song, one window of a second song in a different region.
-        # Both regions have one song, so no resample can change their contributions.
         rows = [dict(region="a", piece="1"), dict(region="a", piece="1"), dict(region="b", piece="1")]
         counts = np.zeros((3, 3, 3, 4, 6), dtype=int)
         counts[..., 0] = 2
@@ -92,7 +89,10 @@ class Archive(unittest.TestCase):
     def test_tables(self):
         for filename, records in analysis.summarize(ROOT, CHECKS).items():
             self.assertEqual(read_csv(CHECKS / filename), [{k: str(v) for k, v in r.items()} for r in records])
-        refits = [r for seed in SEEDS for r in training_rows(ROOT / "refits" / str(seed))]
+        refits = []
+        for seed in SEEDS:
+            record = read_json(ROOT / "refits" / str(seed) / "experiment.json")
+            refits.extend(training_rows(record))
         self.assertEqual(read_csv(ROOT / "refits/stability.csv"),
                          [{k: str(v) for k, v in r.items()} for r in refits])
 
@@ -149,7 +149,7 @@ class Archive(unittest.TestCase):
                 m, x = np.array(variant["mask"]), np.array(variant["pred"])
                 np.testing.assert_array_equal(x[~m], ref[~m])
                 self.assertEqual(ex.measure(ref, m, x).tolist(), variant["counts"])
-                examples[name + "_reconstruction_" + str(5*int(step))] = x
+                examples[name + "_reconstruction_" + str(5 * int(step))] = x
         for letter, i in zip("AB", self.study["selected"]):
             examples["generated_" + letter] = self.gen[i]
         self.assertEqual(len(examples), 10)
@@ -168,12 +168,12 @@ class Archive(unittest.TestCase):
                     j = i + 1
                     while j < len(notes) and notes[j] == ex.HOLD:
                         j += 1
-                    t = np.arange((j-i)*3750) / 24000
-                    f = 440 * 2 ** ((notes[i]-69)/12)
-                    tone = sum(np.sin(2*np.pi*f*t*k) / k**1.6 for k in (1, 2, 3, 4))
-                    env = np.minimum(t/.012, 1)*np.minimum(t[::-1]/.035, 1)*np.exp(-2*t)
-                    target[i*3750:j*3750] = np.round(.36*tone*env*32767)
-                self.assertLessEqual(np.abs(got-target).max(), 1)
+                    t = np.arange((j - i) * 3750) / 24000
+                    f = 440 * 2 ** ((notes[i] - 69) / 12)
+                    tone = sum(np.sin(2 * np.pi * f * t * k) / k ** 1.6 for k in (1, 2, 3, 4))
+                    env = np.minimum(t / .012, 1) * np.minimum(t[::-1] / .035, 1) * np.exp(-2 * t)
+                    target[i * 3750:j * 3750] = np.round(.36 * tone * env * 32767)
+                self.assertLessEqual(np.abs(got - target).max(), 1)
 
     def test_report_numbers(self):
         with ZipFile("第三题研究报告.docx") as archive:
@@ -187,7 +187,7 @@ class Archive(unittest.TestCase):
                              cells[2:])
         for name, cells in zip(("real", "generated"), tables[2][1:], strict=True):
             g = self.study["generation"][name]
-            self.assertEqual([f'{100*g[k]/g["intervals"]:.2f}%' for k in ("up", "down", "flat", "large")],
+            self.assertEqual([f'{100 * g[k] / g["intervals"]:.2f}%' for k in ("up", "down", "flat", "large")],
                              cells[3:])
         cpu = [r for r in read_csv(CHECKS / "summary.csv") if r["subset"] == "all"]
         for r, cells in zip(cpu[::4], tables[3][1:], strict=True):
@@ -198,7 +198,7 @@ class Archive(unittest.TestCase):
         fits = read_csv(ROOT / "refits/stability.csv")
         for seed, cells in zip(SEEDS, tables[5][2:], strict=True):
             rs = [r for r in fits if int(r["seed"]) == seed and r["method"] != "unigram"]
-            diffs = [100*(int(a["correct"])-int(b["correct"]))/int(a["affected"])
+            diffs = [100 * (int(a["correct"]) - int(b["correct"])) / int(a["affected"])
                      for a, b in zip(rs[::2], rs[1::2])]
             self.assertEqual([f"{x:+.2f}".replace("-", "−") for x in diffs], cells[1:4])
 

@@ -1,4 +1,3 @@
-"""Supplementary CPU evaluation. No training or modification of the original results."""
 import argparse
 import csv
 import hashlib
@@ -11,7 +10,7 @@ import numpy as np
 import torch
 
 import experiment as ex
-from analysis import FIELDS, METHODS, LEVELS, save_table, summarize
+from analysis import FIELDS, LEVELS, METHODS, save_table, summarize
 
 ARCHIVES = {
     "beijing": "01636693fe96c3497565ff3bd2170ba516bad4d9f20e21f6985d69b5ffd2a94a",
@@ -37,8 +36,8 @@ def load_checked(data, study):
     if ex.summarize_sequences(samples["test"].numpy()) != study["generation"]["real"]:
         raise ValueError("Test notes differ from published totals")
     train_keys = set(map(tuple, samples["train"].numpy()))
-    with np.load(ROOT / "sequences.npz", allow_pickle=False) as data:
-        exact = sum(tuple(x) in train_keys for x in data["generated"])
+    with np.load(ROOT / "sequences.npz", allow_pickle=False) as sequences:
+        exact = sum(tuple(x) in train_keys for x in sequences["generated"])
     if exact != study["generation"]["train_exact"]:
         raise ValueError("Generated/training matches differ")
     return rows, samples
@@ -60,28 +59,29 @@ def overlap(train, test):
         candidates = lookup.get(relative(x), [])
         if candidates:
             r, p, offset, y = min(candidates, key=lambda item: not np.array_equal(x, item[3]))
-            shift = int((x-y)[x < ex.REST][0])
+            shift = int((x - y)[x < ex.REST][0])
             matches.append(dict(test_index=i, region=region, piece=piece, start=start,
                                 train_region=r, train_piece=p, train_start=offset,
                                 shift=shift, matches=len(candidates)))
     return matches
 
 
-def pair_counts(ref, mask, pred):
-    """Count affected original edges. An extra note may split a correctly oriented edge."""
-    a = np.flatnonzero(ref < ex.REST)
-    left, right = a[:-1], a[1:]
-    affected = mask[left] | mask[right]
-    two = mask[left] & mask[right]
-    retained = affected & (pred[left] < ex.REST) & (pred[right] < ex.REST)
-    correct = retained & (np.sign(pred[right]-pred[left]) == np.sign(ref[right]-ref[left]))
-    cum = np.cumsum(pred < ex.REST)
-    inserted = correct & (cum[right] - cum[left] > 1)
-    return [int(m.sum()) for m in (affected, two, retained, correct, inserted, correct & two)]
+def pair_counts(clean, mask, pred):
+    old = np.flatnonzero(clean < ex.REST)
+    a, b = old[:-1], old[1:]
+    use = mask[a] | mask[b]
+    both = mask[a] & mask[b]
+    direction = np.sign(clean[b] - clean[a])
+    got = use & (pred[a] < ex.REST) & (pred[b] < ex.REST)
+    same = got & (np.sign(pred[b] - pred[a]) == direction)
+    onsets = np.cumsum(pred < ex.REST)
+    extra = same & (onsets[b] - onsets[a] > 1)
+    return np.array([
+        use.sum(), both.sum(), got.sum(), same.sum(), extra.sum(), (same & both).sum()
+    ], dtype=int)
 
 
 def position_sample(train, test, rng):
-    # Positions 0, 1, 2, 3 within a four-cell period, measured from the start of the score.
     pred = torch.empty_like(test)
     for i in range(4):
         freq = torch.bincount(train[:, i::4].flatten(), minlength=ex.MASK).float()
@@ -90,7 +90,7 @@ def position_sample(train, test, rng):
     return pred
 
 
-def draw_predictions(model, train, noisy, step, rep, index, trace):
+def predictions(model, train, noisy, step, rep, index, trace):
     missing = noisy == ex.MASK
     for method in METHODS:
         rng = torch.Generator().manual_seed(40200 + rep)
@@ -115,6 +115,29 @@ def draw_predictions(model, train, noisy, step, rep, index, trace):
 
 
 @torch.no_grad()
+def evaluate(model, train, test, idx, trace):
+    clean = test.numpy()
+    counts = np.empty((len(LEVELS), 3, len(test), len(METHODS), len(FIELDS)), dtype=np.uint8)
+    for k, step in enumerate(LEVELS):
+        for rep in range(3):
+            rng = torch.Generator().manual_seed(30100 + rep)
+            noisy, missing = ex.corrupt(test, torch.full((len(test),), step), rng)
+            mask = missing.numpy()
+            if step == 10 and rep == 0:
+                first = torch.randint(1, ex.STEPS + 1, test.shape, generator=torch.Generator().manual_seed(30100))
+                if not torch.equal(first <= step, missing):
+                    raise ValueError("Inconsistent mask in the example")
+                trace["first"] = first[idx].tolist()
+            methods = predictions(model, train, noisy, step, rep, idx, trace)
+            for j, pred in enumerate(methods):
+                values = np.array([pair_counts(y, m, x) for y, m, x in zip(clean, mask, pred)])
+                if not np.array_equal(values[:, [3, 0]], ex.metrics(clean, mask, pred)[:, 4:]):
+                    raise ValueError("Inconsistent contour counts")
+                counts[k, rep, :, j] = values
+            print(f"CPU {step * 5}% repeat {rep + 1}/3", flush=True)
+    return counts
+
+
 def run(data, out):
     torch.set_num_threads(4)
     study = json.loads((ROOT / "experiment.json").read_text(encoding="utf-8"))
@@ -129,37 +152,27 @@ def run(data, out):
     trace = {k: trace[k] for k in ("name", "region", "offset", "ref")}
     idx = next(i for i, (r, p, offset, _) in enumerate(rows["test"])
                if (r, p, offset) == (trace["region"], trace["name"], trace["offset"]))
-    np.testing.assert_array_equal(test[idx].numpy(), trace["ref"])
-    counts = np.empty((len(LEVELS), 3, len(test), len(METHODS), len(FIELDS)), dtype=np.uint8)
-    for k, step in enumerate(LEVELS):
-        for rep in range(3):
-            rng = torch.Generator().manual_seed(30100 + rep)
-            noisy, missing = ex.corrupt(test, torch.full((len(test),), step), rng)
-            if step == 10 and rep == 0:
-                first = torch.randint(1, ex.STEPS+1, test.shape, generator=torch.Generator().manual_seed(30100))
-                np.testing.assert_array_equal((first <= step).numpy(), missing.numpy())
-                trace["first"] = first[idx].tolist()
-            predictions = draw_predictions(model, samples["train"], noisy, step, rep, idx, trace)
-            for m, pred in enumerate(predictions):
-                c = np.array([pair_counts(*triple) for triple in zip(test.numpy(), missing.numpy(), pred)])
-                old = ex.metrics(test.numpy(), missing.numpy(), pred)
-                np.testing.assert_array_equal(c[:, [3, 0]], old[:, 4:])
-                counts[k, rep, :, m] = c
-            print(f"CPU {step*5}% repeat {rep+1}/3", flush=True)
+    if test[idx].tolist() != trace["ref"]:
+        raise ValueError("Test example differs from the original score")
+    counts = evaluate(model, samples["train"], test, idx, trace)
     np.savez_compressed(out / "counts.npz", counts=counts, steps=LEVELS, methods=METHODS, fields=FIELDS)
     info = dict(python=platform.python_version(), torch=torch.__version__, numpy=np.__version__,
                 device="cpu", architecture=platform.machine(), threads=torch.get_num_threads(),
                 model_sha256=hashlib.sha256((ROOT / "model.pt").read_bytes()).hexdigest())
     for name, content in [("trace", trace), ("environment", info)]:
-        (out / (name + ".json")).write_text(json.dumps(content, ensure_ascii=False, indent=2)+"\n",
+        (out / (name + ".json")).write_text(json.dumps(content, ensure_ascii=False, indent=2) + "\n",
                                             encoding="utf-8")
     for filename, table in summarize(ROOT, out).items():
         save_table(out / filename, table)
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+def main():
+    parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=Path("source-cache"))
     parser.add_argument("--out", type=Path, default=Path("runs/checks"))
     args = parser.parse_args()
     run(args.data, args.out)
+
+
+if __name__ == "__main__":
+    main()
