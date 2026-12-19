@@ -12,6 +12,11 @@ N_BOOT = 5000
 BOOT_SEED = 61027
 
 
+def read_table(path, delimiter=","):
+    with path.open(encoding="utf-8") as f:
+        return list(csv.DictReader(f, delimiter=delimiter))
+
+
 def save_table(path, rows):
     with path.open("w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=rows[0], lineterminator="\n")
@@ -29,27 +34,21 @@ def score_table(scores):
         for repeat in (0, 1, 2, "pooled"):
             rows = [r for r in scores if r["step"] == step
                     and (repeat == "pooled" or repeat == r["repeat"])]
-            totals = {}
+            denominators = None
             for method in METHODS[:3]:
                 a = np.sum([r["counts"][method] for r in rows if r["region"] == "all"], axis=0)
                 regional = np.sum([r["counts"][method] for r in rows if r["region"] != "all"], axis=0)
                 if not np.array_equal(a, regional):
                     raise ValueError(f"Inconsistent regional counts for {method}")
-                totals[method] = a
+                if denominators is not None and not np.array_equal(a[1::2], denominators):
+                    raise ValueError("Inconsistent denominators")
+                denominators = a[1::2]
                 table.append(dict(mask_pct=5 * step, repeat=repeat, method=method,
                                   correct_tokens=a[0], masked=a[1], correct_pitches=a[2],
                                   hidden_onsets=a[3], correct=a[4], affected=a[5],
                                   token_pct=ratio(*a[:2]), pitch_pct=ratio(*a[2:4]),
                                   contour_pct=ratio(*a[4:])))
-            for a in totals.values():
-                if not np.array_equal(a[1::2], totals["diffusion"][1::2]):
-                    raise ValueError("Inconsistent denominators")
     return table
-
-
-def original_tables(root):
-    study = json.loads((root / "experiment.json").read_text(encoding="utf-8"))
-    return score_table(study["scores"])
 
 
 def subsets(rows, overlaps):
@@ -76,50 +75,43 @@ def song_weights(rows):
     return group, weights
 
 
-def paired(rows, counts):
-    group, weights = song_weights(rows)
-    table = []
-    for step, values in zip(LEVELS, counts):
-        totals = np.zeros((weights.shape[1], len(METHODS) + 1), dtype=np.int64)
-        by_window = values.sum(axis=0)
-        np.add.at(totals, group, np.column_stack((by_window[:, 0, 0], by_window[:, :, 3])))
-        obs = totals.sum(axis=0)
-        stats = weights @ totals
-        for j, method in enumerate(METHODS[1:], 2):
-            delta = 100 * (stats[:, 1] - stats[:, j]) / stats[:, 0]
-            lo, hi = np.percentile(delta, [2.5, 97.5])
-            table.append(dict(mask_pct=step * 5, comparison="diffusion-" + method,
-                              delta_pp=ratio(obs[1] - obs[j], obs[0]),
-                              low_pp=round(lo, 5), high_pp=round(hi, 5)))
-    return table
+def differences(values, group, weights):
+    # 每行依次为分母、逐步去噪答对数和各对照答对数，按整首歌合计。
+    totals = np.zeros((weights.shape[1], values.shape[1]), dtype=np.int64)
+    np.add.at(totals, group, values)
+    n, first, *others = totals.sum(axis=0)
+    size, score, *controls = (weights @ totals).T
+    for other, control in zip(others, controls):
+        low, high = np.percentile(100 * (score - control) / size, [2.5, 97.5])
+        yield dict(delta_pp=ratio(first - other, n), low_pp=round(low, 5), high_pp=round(high, 5))
 
 
-def shared_table(rows, counts, shared):
+def comparisons(rows, counts, shared):
     group, weights = song_weights(rows)
+    paired, common = [], []
     if shared.shape != counts.shape[:3] + (3,):
         raise ValueError("Unexpected shape for shared pairs")
-    table = []
-    for step, values, common in zip(LEVELS, counts, shared):
-        x, y = values[:, :, METHODS.index("diffusion")], values[:, :, METHODS.index("position")]
-        for j, pair in enumerate((x, y)):
-            if (np.any(common[..., 0] > pair[..., 2]) or np.any(common[..., j+1] > common[..., 0])
-                    or np.any(common[..., j+1] > pair[..., 3])):
+    for step, values, pairs in zip(LEVELS, counts, shared):
+        windows = values.sum(axis=0)
+        scores = np.column_stack((windows[:, 0, 0], windows[:, :, 3]))
+        for method, diff in zip(METHODS[1:], differences(scores, group, weights), strict=True):
+            paired.append(dict(mask_pct=step * 5, comparison="diffusion-" + method, **diff))
+
+        for j, method in enumerate(("diffusion", "position"), 1):
+            pred = values[:, :, METHODS.index(method)]
+            if (np.any(pairs[..., 0] > pred[..., 2]) or np.any(pairs[..., j] > pairs[..., 0])
+                    or np.any(pairs[..., j] > pred[..., 3])):
                 raise ValueError("Invalid shared counts")
-        totals = np.zeros((weights.shape[1], 3), dtype=np.int64)
-        np.add.at(totals, group, common.sum(axis=0))
-        n, a, b = totals.sum(axis=0)
-        size, first, second = (weights @ totals).T
-        low, high = np.percentile(100 * (first - second) / size, [2.5, 97.5])
-        affected, two, kept, correct, _, right_two = x.sum(axis=(0, 1))
-        other = y.sum(axis=(0, 1))
+        affected, two, kept, correct, _, right_two = windows[:, 0].sum(axis=0)
+        other = windows[:, METHODS.index("position")].sum(axis=0)
         fixed = (2 * (correct - right_two) / (affected - two) + right_two / two) / 3
-        table.append(dict(mask_pct=5 * step, affected=affected, diffusion_kept=kept, position_kept=other[2],
-                          common=n, diffusion_correct=a, position_correct=b,
-                          diffusion_pct=ratio(a, n), position_pct=ratio(b, n),
-                          delta_pp=ratio(a - b, n), low_pp=round(low, 5), high_pp=round(high, 5),
-                          diffusion_only=correct-a, position_only=other[3]-b,
-                          fixed_pct=round(100 * fixed, 5)))
-    return table
+        n, a, b = pairs.sum(axis=(0, 1))
+        diff, = differences(pairs.sum(axis=0), group, weights)
+        common.append(dict(mask_pct=step * 5, affected=affected, diffusion_kept=kept, position_kept=other[2],
+                           common=n, diffusion_correct=a, position_correct=b,
+                           diffusion_pct=ratio(a, n), position_pct=ratio(b, n), **diff,
+                           diffusion_only=correct-a, position_only=other[3]-b, fixed_pct=round(100 * fixed, 5)))
+    return paired, common
 
 
 def distances(tokens):
@@ -182,10 +174,9 @@ def sampling_tables(checks):
 
 
 def summarize(root, checks):
-    with (root / "split.tsv").open(encoding="utf-8") as f:
-        rows = [r for r in csv.DictReader(f, delimiter="\t") if r["split"] == "test"]
-    with (checks / "overlap.csv").open(encoding="utf-8") as f:
-        keep = subsets(rows, list(csv.DictReader(f)))
+    study = json.loads((root / "experiment.json").read_text(encoding="utf-8"))
+    rows = [r for r in read_table(root / "split.tsv", "\t") if r["split"] == "test"]
+    keep = subsets(rows, read_table(checks / "overlap.csv"))
     with np.load(checks / "counts.npz", allow_pickle=False) as data:
         counts = data["counts"].astype(np.int64)
         if tuple(data["steps"]) != LEVELS or tuple(data["methods"]) != METHODS or tuple(data["fields"]) != FIELDS:
@@ -205,10 +196,11 @@ def summarize(root, checks):
                                   adjacent_pct=ratio(right - extra, n),
                                   one_hidden_pct=ratio(right - right_two, n - two),
                                   two_hidden_pct=ratio(right_two, two)))
-    tables = {"original.csv": original_tables(root), "summary.csv": table, "paired.csv": paired(rows, counts)}
     with np.load(checks / "onsets.npz", allow_pickle=False) as data:
-        tables["common.csv"] = shared_table(rows, counts, data["shared"].astype(np.int64))
-        tables["distances.csv"] = source_intervals(root, data["distances"])
+        paired, common = comparisons(rows, counts, data["shared"].astype(np.int64))
+        intervals = source_intervals(root, data["distances"])
+    tables = {"original.csv": score_table(study["scores"]), "summary.csv": table,
+              "paired.csv": paired, "common.csv": common, "distances.csv": intervals}
     if (checks / "generation.npz").exists():
         tables.update(sampling_tables(checks))
     return tables
@@ -223,9 +215,7 @@ def main():
     for filename, records in summarize(Path("results"), args.checks).items():
         save_table(args.out / filename, records)
         if (args.checks / filename).exists():
-            with (args.checks / filename).open(encoding="utf-8") as f:
-                expected = list(csv.DictReader(f))
-            if expected != [{k: str(v) for k, v in row.items()} for row in records]:
+            if read_table(args.checks / filename) != read_table(args.out / filename):
                 raise ValueError(f"{filename} differs from the archived table")
             print(filename, "OK", len(records))
 

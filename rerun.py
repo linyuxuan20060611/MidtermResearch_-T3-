@@ -10,16 +10,19 @@ import numpy as np
 import torch
 
 import experiment as ex
-from analysis import FIELDS, LEVELS, METHODS, save_table, summarize
+from analysis import FIELDS, LEVELS, METHODS, distances, sampling_tables, save_table, score_table, summarize
 
 ARCHIVES = {
     "beijing": "01636693fe96c3497565ff3bd2170ba516bad4d9f20e21f6985d69b5ffd2a94a",
     "hainan": "37197c3746297c0bd2c75bf28da20a1d9a85f7b81c2974f053879f0f44639da3",
 }
 ROOT = Path("results")
+TRAIN_SEEDS = (1101, 1102, 1103)
+SAMPLE_SEEDS = tuple(range(50301, 50317))
 
 
-def load_checked(data, study):
+def load_checked(data):
+    study = json.loads((ROOT / "experiment.json").read_text(encoding="utf-8"))
     for region, digest in ARCHIVES.items():
         path = data / f"ACFS-v261103-scores-{region}.zip"
         if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
@@ -40,7 +43,7 @@ def load_checked(data, study):
         exact = sum(tuple(x) in train_keys for x in sequences["generated"])
     if exact != study["generation"]["train_exact"]:
         raise ValueError("Generated/training matches differ")
-    return rows, samples
+    return rows, samples, study
 
 
 def relative(tokens):
@@ -66,112 +69,51 @@ def overlap(train, test):
     return matches
 
 
-def pair_counts(clean, mask, pred):
-    old = np.flatnonzero(clean < ex.REST)
-    a, b = old[:-1], old[1:]
-    use = mask[a] | mask[b]
+def pair_counts(clean, mask, predictions):
+    a, b, kept, correct = ex.contour_pairs(clean, mask, predictions)
     both = mask[a] & mask[b]
-    direction = np.sign(clean[b] - clean[a])
-    got = use & (pred[a] < ex.REST) & (pred[b] < ex.REST)
-    same = got & (np.sign(pred[b] - pred[a]) == direction)
-    onsets = np.cumsum(pred < ex.REST)
-    extra = same & (onsets[b] - onsets[a] > 1)
-    return np.array([
-        use.sum(), both.sum(), got.sum(), same.sum(), extra.sum(), (same & both).sum()
-    ], dtype=int)
+    onsets = np.cumsum(predictions < ex.REST, axis=1)
+    extra = onsets[:, b] - onsets[:, a] > 1
+    counts = [[len(a), both.sum(), k.sum(), c.sum(), (c & e).sum(), (c & both).sum()]
+              for k, c, e in zip(kept, correct, extra)]
+    # 逐步去噪和按位置填充都按时起奏时，在同一批音对上比较方向。
+    i, j = METHODS.index("diffusion"), METHODS.index("position")
+    common = kept[i] & kept[j]
+    return counts, [common.sum(), correct[i, common].sum(), correct[j, common].sum()]
 
 
-def common_pairs(clean, mask, first, second):
-    notes = np.flatnonzero(clean < ex.REST)
-    a, b = notes[:-1], notes[1:]
-    use = mask[a] | mask[b]
-    for pred in (first, second):
-        use &= (pred[a] < ex.REST) & (pred[b] < ex.REST)
-    direction = np.sign(clean[b] - clean[a])
-    correct = [(use & (np.sign(x[b] - x[a]) == direction)).sum() for x in (first, second)]
-    return [use.sum(), *correct]
-
-
-def position_sample(train, test, rng):
-    pred = torch.empty_like(test)
-    for i in range(4):
-        freq = torch.bincount(train[:, i::4].flatten(), minlength=ex.MASK).float()
-        view = pred[:, i::4]
-        view[:] = torch.multinomial(freq, view.numel(), True, generator=rng).reshape(view.shape)
-    return pred
-
-
-def predictions(model, train, noisy, step, rep, index, trace):
-    missing = noisy == ex.MASK
-    for method in METHODS:
-        rng = torch.Generator().manual_seed(40200 + rep)
-        if method == "unigram":
-            freq = torch.bincount(train.flatten(), minlength=ex.MASK).float()
-            draft = torch.multinomial(freq, noisy.numel(), True, generator=rng).reshape(noisy.shape)
-            result = torch.where(missing, draft, noisy)
-        elif method == "position":
-            result = torch.where(missing, position_sample(train, noisy, rng), noisy)
-        else:
-            batches = []
-            for j, batch in enumerate(noisy.split(128)):
-                track = method == "diffusion" and step == 10 and rep == 0 and j == index // 128
-                path = [] if track else None
-                batches.append(ex.restore(model, batch, step, rng, once=method == "one_pass", trace=path))
-                if track:
-                    trace["reverse"] = [noisy[index].tolist()] + [x[index % 128].tolist() for x in path]
-            result = torch.cat(batches)
-        if not torch.equal(result[~missing], noisy[~missing]) or torch.any(result >= ex.MASK):
-            raise ValueError("Reverse process changed visible symbols or left a mask")
-        yield result.numpy()
-
-
-@torch.no_grad()
-def evaluate(model, train, test, idx, trace):
-    clean = test.numpy()
+def evaluate(model, train, test, trace):
     counts = np.empty((len(LEVELS), 3, len(test), len(METHODS), len(FIELDS)), dtype=np.uint8)
     shared = np.empty((len(LEVELS), 3, len(test), 3), dtype=np.uint8)
     for k, step in enumerate(LEVELS):
         for rep in range(3):
-            rng = torch.Generator().manual_seed(30100 + rep)
-            noisy, missing = ex.corrupt(test, torch.full((len(test),), step), rng)
-            mask = missing.numpy()
-            if step == 10 and rep == 0:
-                first = torch.randint(1, ex.STEPS + 1, test.shape, generator=torch.Generator().manual_seed(30100))
-                if not torch.equal(first <= step, missing):
-                    raise ValueError("Inconsistent mask in the example")
-                trace["first"] = first[idx].tolist()
-            methods = dict(zip(METHODS, predictions(model, train, noisy, step, rep, idx, trace), strict=True))
-            shared[k, rep] = [common_pairs(y, m, x, z) for y, m, x, z in
-                              zip(clean, mask, methods["diffusion"], methods["position"])]
-            for j, pred in enumerate(methods.values()):
-                values = np.array([pair_counts(y, m, x) for y, m, x in zip(clean, mask, pred)])
-                if not np.array_equal(values[:, [3, 0]], ex.metrics(clean, mask, pred)[:, 4:]):
-                    raise ValueError("Inconsistent contour counts")
-                counts[k, rep, :, j] = values
+            record = trace if step == 10 and rep == 0 else None
+            mask, predictions = ex.trial(model, train, test, step, rep, METHODS, record)
+            pred = np.stack(list(predictions.values()), axis=1)
+            if np.any(pred >= ex.MASK) or np.any((pred != test.numpy()[:, None]) & ~mask[:, None]):
+                raise ValueError("Reverse process changed visible symbols or left a mask")
+            for i, (y, m, x) in enumerate(zip(test.numpy(), mask, pred)):
+                counts[k, rep, i], shared[k, rep, i] = pair_counts(y, m, x)
             print(f"CPU {step * 5}% repeat {rep + 1}/3", flush=True)
     return counts, shared
 
 
-def run(data, out):
-    torch.set_num_threads(4)
-    study = json.loads((ROOT / "experiment.json").read_text(encoding="utf-8"))
-    rows, samples = load_checked(data, study)
-    out.mkdir(exist_ok=True, parents=True)
+def reconstruct(data, model, out):
+    rows, samples, study = load_checked(data)
     save_table(out / "overlap.csv", overlap(rows["train"], rows["test"]))
     test = samples["test"]
-    model = ex.Denoiser()
-    model.load_state_dict(torch.load(ROOT / "model.pt", map_location="cpu", weights_only=True))
-    model.eval()
     trace = next(e for e in study["examples"] if e["region"] == "hainan")
     trace = {k: trace[k] for k in ("name", "region", "offset", "ref")}
     idx = next(i for i, (r, p, offset, _) in enumerate(rows["test"])
                if (r, p, offset) == (trace["region"], trace["name"], trace["offset"]))
     if test[idx].tolist() != trace["ref"]:
         raise ValueError("Test example differs from the original score")
-    counts, shared = evaluate(model, samples["train"], test, idx, trace)
-    distances = [np.abs(np.diff(x[x < ex.REST])) for x in test.numpy()]
+    trace["index"] = idx
+    counts, shared = evaluate(model, samples["train"], test, trace)
+    del trace["index"]
+    intervals = [distances(x) for x in test.numpy()]
     np.savez_compressed(out / "onsets.npz", shared=shared,
-                        distances=np.bincount(np.concatenate(distances), minlength=128))
+                        distances=np.bincount(np.concatenate(intervals), minlength=128))
     np.savez_compressed(out / "counts.npz", counts=counts, steps=LEVELS, methods=METHODS, fields=FIELDS)
     info = dict(python=platform.python_version(), torch=torch.__version__, numpy=np.__version__,
                 device="cpu", architecture=platform.machine(), threads=torch.get_num_threads(),
@@ -183,12 +125,87 @@ def run(data, out):
         save_table(out / filename, table)
 
 
+def refit(data, out):
+    rows, samples, _ = load_checked(data)
+    results = []
+    for seed in TRAIN_SEEDS:
+        folder = out / str(seed)
+        folder.mkdir(parents=True, exist_ok=True)
+        torch.manual_seed(seed)
+        model = ex.Denoiser()
+        history = ex.fit(model, samples["train"], samples["valid"], folder, 20, train_seed=seed)
+        scores, _ = ex.score_model(model, samples["train"], samples["test"], rows["test"])
+        record = dict(seed=seed, history=history, scores=scores, device="cpu", torch=torch.__version__)
+        (folder / "experiment.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        results.extend(training_rows(record))
+        save_table(out / "stability.csv", results)
+        print("Completed seed", seed, flush=True)
+
+
+def training_rows(record):
+    best = min(record["history"], key=lambda r: r[2])
+    return [dict(seed=record["seed"], best_epoch=best[0], validation_loss=round(best[2], 6), **row)
+            for row in score_table(record["scores"]) if row["repeat"] == "pooled"]
+
+
+@torch.no_grad()
+def generate(model, rng, order, batch=128):
+    x = torch.full((batch, ex.LENGTH), ex.MASK, dtype=torch.long)
+    y = x.clone()
+    steps = torch.zeros_like(x)
+    for t in range(ex.STEPS, 0, -1):
+        time = torch.full((batch,), t, dtype=torch.long)
+        reveal = x == ex.MASK
+        if t > 1:
+            reveal &= torch.rand(x.shape, generator=rng) < 1 / t
+        steps[reveal] = t
+
+        # 每步先按原算法同时填入，再用同一组随机数逐格填入。
+        state = rng.get_state()
+        x = torch.where(reveal, ex.draw(model(x, time), rng), x)
+        priority = torch.rand(y.shape, generator=order).masked_fill(~reveal, 2)
+        rank = priority.argsort(dim=1).argsort(dim=1)
+        for j in range(int(reveal.sum(dim=1).max())):
+            rng.set_state(state)
+            update = reveal & (rank == j)
+            y = torch.where(update, ex.draw(model(y, time), rng), y)
+    return x.numpy(), y.numpy(), steps.numpy()
+
+
+def compare_order(model, out):
+    batches = []
+    for seed in SAMPLE_SEEDS:
+        rng = torch.Generator().manual_seed(seed)
+        order = torch.Generator().manual_seed(seed + 10000)
+        batches.extend(generate(model, rng, order) for _ in range(2))
+        print("seed", seed, flush=True)
+    parallel, serial, steps = (np.concatenate(items).astype(np.uint8) for items in zip(*batches))
+    np.savez_compressed(out / "generation.npz", parallel=parallel, serial=serial, steps=steps, seeds=SAMPLE_SEEDS)
+    for name, rows in sampling_tables(out).items():
+        save_table(out / name, rows)
+
+
+def load_model(path):
+    model = ex.Denoiser()
+    model.load_state_dict(torch.load(path, map_location="cpu", weights_only=True))
+    return model.eval()
+
+
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("task", choices=("reconstruct", "refit", "generate"), nargs="?", default="reconstruct")
     parser.add_argument("--data", type=Path, default=Path("source-cache"))
-    parser.add_argument("--out", type=Path, default=Path("runs/checks"))
+    parser.add_argument("--out", type=Path)
     args = parser.parse_args()
-    run(args.data, args.out)
+    torch.set_num_threads(4)
+    out = args.out or Path("runs/refits" if args.task == "refit" else "runs/checks")
+    out.mkdir(parents=True, exist_ok=True)
+    if args.task == "refit":
+        refit(args.data, out)
+    elif args.task == "generate":
+        compare_order(load_model(ROOT / "model.pt"), out)
+    else:
+        reconstruct(args.data, load_model(ROOT / "model.pt"), out)
 
 
 if __name__ == "__main__":
