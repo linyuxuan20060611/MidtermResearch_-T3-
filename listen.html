@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>民歌旋律的扰动与重建 · 谱例与音频</title>
+    <style>
+        :root {
+            --ink: #182e31;
+            --sub: #496265;
+            --accent: #12655f;
+            --line: #cdd7d3;
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            background: #f5f7f8;
+            color: var(--ink);
+            font: 16px/1.7 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+        }
+        main { max-width: 1000px; margin: auto; padding: 30px 36px 60px; }
+        header, nav, .tools, .legend, .row {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+        header {
+            justify-content: space-between;
+            font-size: 14px;
+            letter-spacing: .07em;
+            border-bottom: 1px solid var(--line);
+            padding-bottom: 15px;
+        }
+        h1, h2, h3 { font-family: "Source Han Serif SC", "Songti SC", serif; line-height: 1.25; text-wrap: balance; }
+        h1 { font-size: clamp(28px, 5vw, 42px); margin: .8em 0 .35em; }
+        h2 { font-size: 27px; margin: 0 0 10px; }
+        h3 { font-size: 21px; margin: 0; }
+        p { margin: 8px 0 16px; }
+        a { color: var(--accent); text-underline-offset: 4px; }
+        button {
+            cursor: pointer;
+            font: inherit;
+            font-size: 15px;
+            color: var(--ink);
+            border: 1px solid #aabeb9;
+            background: #fff;
+            padding: 9px 15px;
+            border-radius: 6px;
+        }
+        button:hover { border-color: var(--accent); }
+        button[aria-pressed=true], button.primary { background: var(--accent); color: white; border-color: var(--accent); }
+        button:focus-visible, input:focus-visible { outline: 3px solid #c87810; outline-offset: 3px; }
+        nav { margin: 20px 0; }
+        article { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 24px 28px; }
+        small, .legend, footer { color: var(--sub); font-size: 14px; }
+        .legend { justify-content: space-between; margin: 6px 0 14px; }
+        #staff { width: 100%; max-height: 174px; object-fit: contain; display: block; margin: 12px 0; }
+        #plot { width: 100%; display: block; }
+        #comment {
+            min-height: 3em;
+            background: #f3f8f6;
+            padding: 10px 15px;
+            margin-bottom: 6px;
+            border-left: 3px solid var(--accent);
+        }
+        #time { font-variant-numeric: tabular-nums; color: var(--sub); font-size: 14px; }
+        input { accent-color: var(--accent); flex: 1; min-width: 90px; }
+        section { margin-top: 38px; }
+        #steps { width: 100%; margin: 15px 0; display: grid; grid-template-columns: repeat(16, 1fr); gap: 4px; }
+        .cell {
+            background: #e5efeb;
+            padding: 6px 0;
+            text-align: center;
+            font-size: 14px;
+            border-radius: 4px;
+            font-variant-numeric: tabular-nums;
+        }
+        .cell em { display: block; font-size: 11px; opacity: .8; font-style: normal; }
+        .covered { background: #e6eef1; color: #505965; }
+        .new { color: #90391b; background: #fae6da; }
+        footer { margin-top: 32px; border-top: 1px solid var(--line); padding-top: 14px; }
+        @media (max-width: 670px) {
+            main { padding: 16px 12px 38px; }
+            article { padding: 16px 12px; }
+            button { font-size: 14px; padding: 9px 10px; }
+            nav, .tools { gap: 6px; }
+            #steps { grid-template-columns: repeat(8, 1fr); }
+            #staff { margin: 4px 0; }
+            .tools input { order: 3; flex-basis: 100%; }
+            h2 { font-size: 23px; }
+            #plot { min-height: 106px; }
+            header { letter-spacing: 0; }
+        }
+    </style>
+</head>
+<body>
+<main>
+    <header>
+        <strong>音乐与数学研究题第三题</strong>
+        <a href="第三题研究报告.pdf">研究报告（PDF）</a>
+    </header>
+    <h1>民歌旋律的扰动与重建</h1>
+    <p>附件 A、B 分别为北京、海南的原谱及三档重建。附件 C 为两个全遮盖生成片段。附件 D 对照两种填音顺序。各段长 5 秒，统一按每分钟 96 个四分音符合成。</p>
+    <nav id="songs" aria-label="选择谱例"></nav>
+    <article>
+        <h2 id="name"></h2>
+        <div class="tools" id="variants" aria-label="选择版本"></div>
+        <img id="staff" alt="当前片段的五线谱">
+        <div class="legend"><span id="tip"></span><a id="xml">MusicXML 乐谱</a></div>
+        <svg id="plot" viewBox="0 0 800 132" role="img" aria-label="旋律音高与时值，竖线为播放位置"></svg>
+        <div class="tools">
+            <button id="play" class="primary">播放</button>
+            <button id="ab">原谱 → 重建</button>
+            <button id="all">原谱 → 三档重建</button>
+            <input aria-label="播放进度" id="seek" type="range" min="0" max="5" step=".01" value="0">
+            <span id="time">0.00 / 5 秒</span>
+            <a id="wav">WAV 音频</a>
+        </div>
+        <p id="comment" aria-live="polite"></p>
+        <small id="fraction"></small>
+        <audio id="player" preload="auto"></audio>
+    </article>
+    <section>
+        <h2>前向遮盖与反向采样</h2>
+        <p>取海南《我造机器你产粮》第 16 格起的片段，展示一次期望遮盖率为 50% 的重建过程。拖动滑块可依次查看前向遮盖和逐步去噪的各步结果。</p>
+        <article>
+            <div class="row"><h3 id="phase"></h3><span id="holes"></span></div>
+            <div id="steps"></div>
+            <div class="tools">
+                <button id="begin">原谱</button>
+                <button id="mask">第 10 步</button>
+                <input id="progress" aria-label="加噪与去噪步数" type="range" min="0" max="20" value="10">
+                <button id="end">重建结果</button>
+            </div>
+            <p><small>格号从 0 开始。问号为遮盖，横线为延音，圆圈为休止。橙色表示反向采样中已填入的符号。</small></p>
+            <div id="result"></div>
+        </article>
+    </section>
+    <footer>
+        附件 A、B 按第一次重复中 50% 档的轮廓正确率选取，北京、海南分别取各卷约第 75 和第 25 百分位。两个谱例用于说明局部轮廓的保留与丢失。
+        逐步去噪示例取自 CPU 补充实验，遮盖位置与附件 B 不同。附件 D 选用两版只有一格不同的第 8 号片段。
+        <a href="results/checks/trace.json">各步采样记录</a>
+    </footer>
+</main>
+<script src="appendix/listen-data.js"></script>
+<script>
+const REST = 128, HOLD = 129, MASK = 130;
+const KEYS = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
+const LEVELS = [0, 4, 10, 16];
+const NAMES = ["北京《十里长亭》", "海南《我造机器你产粮》", "全遮盖生成片段", "同一步内的填音顺序"];
+const NOTES = [
+    [
+        "开头约 0.63–1.25 秒有一拍休止。第 18、20、22 格的 C5–A4–G4 连续下行。",
+        "开头的 D4 延长了一拍，原谱中的休止消失。受影响的 5 对起奏音中有 4 对保留原方向。",
+        "第 18 格的 C5 换为 E5，随后仍为 A4、G4。起奏音高改变，两次下行均保留。",
+        "开头一拍与原谱相同。第 8 格起奏 D4，随后下行至 A3，原谱在此处上行至 E4。"
+    ],
+    [
+        "第 6、8、10 格的 D5–C5–D5 先下行后上行。中间的 C5 在约 1.25 秒处起奏。",
+        "第 6、8、10 格仍是 D5、C5、D5。唯一被遮住的起奏在第 30 格，原来的 D5 变成了延音，所以这一段得了 0/1。",
+        "第 6 格的 D5 占了第 8 格 C5 的位置。第 10 格又响起 D5，原来先下后上的转折消失了。",
+        "第 6、8 格都在延长第 4 格的 G3。到第 10 格，响起的是低了一个八度的 D4。填对的 17 格全是延音。"
+    ],
+    [
+        "约 2.19 秒处有半拍休止。后半段 G5 重复起奏，随后 E5–D5 下行。",
+        "约 1.56 秒起，G4 持续约 2.03 秒，随后上行九个半音到 E5。其后两格悬空延音按休止处理。"
+    ],
+    [
+        "两个音一起填。开头 A4 响一拍，接着落到 D4，一下低了七个半音。听第 0.63 秒的第二个音。",
+        "每填一格就重读乐谱。开头 A4 之后又响了一次 A4。两版只有第 4 格不同，后面都接 G4。"
+    ]
+];
+
+const element = id => document.getElementById(id);
+const player = element("player");
+let song = 0, version = 0, queue = [];
+
+function buttons(id, labels, selected, action) {
+    const box = element(id);
+    box.replaceChildren();
+    labels.forEach((label, i) => {
+        const button = document.createElement("button");
+        button.textContent = label;
+        button.setAttribute("aria-pressed", i === selected);
+        button.onclick = () => {
+            action(i);
+            box.children[i].focus();
+        };
+        box.append(button);
+    });
+}
+
+function pitch(token) {
+    if (token === MASK) return "?";
+    if (token === HOLD) return "—";
+    if (token === REST) return "○";
+    return KEYS[token % 12] + (Math.floor(token / 12) - 1);
+}
+
+function plot(tokens, mask, example) {
+    const series = example ? [example.ref, ...Object.values(example.variants).map(v => v.pred)]
+                           : song === 3 ? Object.values(music.comparison) : music.generated;
+    const notes = series.flat().filter(n => n < REST);
+    const low = Math.min(...notes), high = Math.max(...notes);
+    const lines = [];
+    for (let i = 0; i < tokens.length; i++) {
+        const x = 25 * i;
+        if (mask[i]) lines.push(`<rect x="${x}" width="25" height="110" fill="#e6eef1"/>`);
+        if (i % 4 === 0) {
+            lines.push(`<path d="M${x} 0v110" stroke="#bec6cc"/>`);
+            lines.push(`<text x="${x + 2}" y="128" font-size="17" fill="#496265">${i}</text>`);
+        }
+        if (tokens[i] >= REST) continue;
+        let j = i + 1;
+        while (tokens[j] === HOLD) j++;
+        const y = 96 - 82 * (tokens[i] - low) / Math.max(1, high - low);
+        const color = mask[i] ? "#ad502e" : "#12655f";
+        lines.push(`<g fill="${color}"><title>第 ${i} 格 ${pitch(tokens[i])}</title>
+            <rect x="${x + 2}" y="${y - 3}" width="${25 * (j - i) - 6}" height="6"/>
+            <circle cx="${x + 4}" cy="${y}" r="5"/></g>`);
+    }
+    lines.push('<path id="cursor" d="M0 0v110" stroke="#182e31" stroke-width="3"/>');
+    element("plot").innerHTML = lines.join("");
+}
+
+function select(index, variant, follow = []) {
+    player.pause();
+    song = index;
+    version = variant;
+    queue = follow;
+    const example = music.examples[index];
+    const step = LEVELS[variant];
+    const item = example && step ? example.variants[step] : null;
+    const labels = example ? ["原谱", "20% 重建", "50% 重建", "80% 重建"]
+                         : index === 3 ? ["同时填入", "逐格重读"] : ["生成 A", "生成 B"];
+    const titles = ["附件 A　北京", "附件 B　海南", "附件 C　生成"];
+    if (music.comparison) titles.push("附件 D　填音顺序");
+    buttons("songs", titles, index, i => select(i, 0));
+    buttons("variants", labels, variant, i => select(index, i));
+    element("name").textContent = NAMES[index];
+    element("ab").hidden = index === 2;
+    element("ab").textContent = index === 3 ? "同时填入 → 逐格重读" : "原谱 → 重建";
+    element("all").hidden = !example;
+    element("comment").textContent = NOTES[index][variant];
+
+    let name, tokens, mask = [];
+    if (item) {
+        name = example.region + "_reconstruction_" + step * 5;
+        tokens = item.pred;
+        mask = item.mask;
+        const [, covered, , , correct, affected] = item.counts;
+        element("fraction").textContent = `32 格中实际遮盖 ${covered} 格，受影响的 ${affected} 对起奏音中有 ${correct} 对恢复原方向。`;
+    } else if (example) {
+        name = example.region + "_original";
+        tokens = example.ref;
+        element("fraction").textContent = "选择“原谱 → 重建”可连续播放原谱与重建片段，默认对照 50% 档。";
+    } else if (index === 3) {
+        const method = variant ? "serial" : "parallel";
+        name = "sampling_" + method;
+        tokens = music.comparison[method];
+        element("fraction").textContent = "两版用同一个模型。第 0、4 格都在反向采样的 t = 4 时填入。";
+    } else {
+        name = "generated_" + "AB"[variant];
+        tokens = music.generated[variant];
+        element("fraction").textContent = "由全遮盖状态生成，无对应原谱。";
+    }
+    const stem = "appendix/" + name;
+    element("staff").src = stem + ".svg";
+    element("xml").href = stem + ".musicxml";
+    element("wav").href = player.src = stem + ".wav";
+    element("tip").textContent = item ? "浅色竖带为遮盖格，橙点为补出的起奏音。" : "纵轴为音高，横条长度为时值。";
+    plot(tokens, mask, example);
+    tick();
+}
+
+function tick() {
+    const time = player.currentTime || 0;
+    element("seek").value = time;
+    element("time").textContent = time.toFixed(2) + " / 5 秒";
+    element("cursor").setAttribute("transform", "translate(" + 160 * time + " 0)");
+}
+
+function play() {
+    player.play().catch(error => {
+        if (error.name !== "AbortError") element("fraction").textContent = "无法播放，请检查 appendix 目录中的 WAV 文件。";
+    });
+}
+
+function show(t) {
+    const trace = music.trace;
+    const tokens = t <= 10 ? trace.ref.map((v, i) => trace.first[i] <= t ? MASK : v) : trace.reverse[t - 10];
+    element("progress").value = t;
+    element("phase").textContent = t <= 10 ? "前向遮盖　t = " + t : "逐步去噪　t = " + (20 - t);
+    element("holes").textContent = "遮盖格数 " + tokens.filter(v => v === MASK).length;
+    element("steps").innerHTML = tokens.map((token, i) => {
+        const state = token === MASK ? "covered" : t > 10 && trace.first[i] <= 10 ? "new" : "";
+        return `<div class="cell ${state}"><em>${i}</em>${pitch(token)}</div>`;
+    }).join("");
+    const phrase = [12, 14, 16].map(i => pitch(tokens[i])).join("–");
+    element("result").textContent = "第 12、14、16 格　" + phrase + "　（原谱 E5–E5–D5）";
+}
+
+function main() {
+    element("play").onclick = () => {
+        if (player.paused) play();
+        else player.pause();
+    };
+    element("ab").onclick = () => {
+        select(song, 0, [song === 3 ? 1 : version || 2]);
+        play();
+    };
+    element("all").onclick = () => {
+        select(song, 0, [1, 2, 3]);
+        play();
+    };
+    player.onplay = () => element("play").textContent = "暂停";
+    player.onpause = () => element("play").textContent = "播放";
+    player.onended = () => {
+        if (queue.length) {
+            select(song, queue[0], queue.slice(1));
+            play();
+        }
+    };
+    player.ontimeupdate = tick;
+    element("seek").oninput = event => {
+        player.currentTime = Number(event.target.value);
+        tick();
+    };
+    element("progress").oninput = event => show(Number(event.target.value));
+    element("begin").onclick = () => show(0);
+    element("mask").onclick = () => show(10);
+    element("end").onclick = () => show(20);
+    select(0, 0);
+    show(10);
+}
+
+main();
+</script>
+</body>
+</html>

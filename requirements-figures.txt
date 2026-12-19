@@ -1,0 +1,2 @@
+matplotlib==3.11.2
+verovio==6.4.1

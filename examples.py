@@ -12,6 +12,8 @@ from matplotlib import font_manager
 import numpy as np
 import verovio
 
+from listen_data import comparison
+
 REST, HOLD = 128, 129
 KEYS = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 TYPES = {1: ("16th", False), 2: ("eighth", False), 3: ("eighth", True),
@@ -123,9 +125,14 @@ def measure_totals(records, region, step, method):
     return np.sum([row["counts"][method] for row in records if row["region"] == region and row["step"] == step], axis=0)
 
 
-def set_type():
+def set_type(font=None):
     candidates = [Path("C:/Windows/Fonts/msyh.ttc"),
-                  Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc")]
+                  Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+                  Path("/System/Library/Fonts/STHeiti Medium.ttc")]
+    if font is not None:
+        if not font.is_file():
+            raise FileNotFoundError(font)
+        candidates.insert(0, font)
     for font in candidates:
         if font.exists():
             font_manager.fontManager.addfont(font)
@@ -138,7 +145,7 @@ def curves(summary, out):
     fig, axes = plt.subplots(1, 2, figsize=(8.4, 3.0), layout="constrained")
     rates = [20, 50, 80]
     markers = {"diffusion": "o", "one_pass": "D", "unigram": "s"}
-    for axis, label, k in zip(axes, ("遮盖起奏音精确率", "旋律轮廓正确率"), (2, 4)):
+    for axis, label, k in zip(axes, ("遮盖起奏音正确率", "旋律轮廓正确率"), (2, 4)):
         for method, name in METHODS.items():
             values = [measure_totals(summary["scores"], "all", t, method) for t in (4, 10, 16)]
             axis.plot(rates, [100 * v[k] / v[k + 1] for v in values],
@@ -185,6 +192,7 @@ def main():
     cli = argparse.ArgumentParser()
     cli.add_argument("--results", type=Path, default=Path("results"))
     cli.add_argument("--out", type=Path, default=Path("appendix"))
+    cli.add_argument("--font", type=Path)
     args = cli.parse_args()
     out = args.out
     out.mkdir(parents=True, exist_ok=True)
@@ -204,6 +212,9 @@ def main():
             examples[f"{region}_reconstruction_{int(step) * 5:02d}"] = values["pred"]
     for suffix, index in zip(("A", "B"), summary["selected"]):
         examples[f"generated_{suffix}"] = generated[index]
+    if (args.results / "checks/generation.npz").exists():
+        for method, tokens in comparison(args.results).items():
+            examples["sampling_" + method] = tokens
     for name, tokens in examples.items():
         score = out / (name + ".musicxml")
         make_score(tokens, score)
@@ -211,7 +222,7 @@ def main():
         if not toolkit.loadData(score.read_text(encoding="utf-8")):
             raise ValueError(f"Could not render {score}")
         (out / (name + ".svg")).write_text(toolkit.renderToSVG(1), encoding="utf-8")
-    set_type()
+    set_type(args.font)
     curves(summary, out)
     for example in summary["examples"]:
         rolls(example, out / (example["region"] + "_roll.png"))

@@ -1,0 +1,7 @@
+method,group,intervals,two_three,large,two_three_pct,large_pct
+parallel,all,47333,24497,5364,51.75459,11.33247
+parallel,same,2446,807,644,32.99264,26.3287
+parallel,different,44887,23690,4720,52.77697,10.51529
+serial,all,48008,25589,4644,53.30153,9.67339
+serial,same,2445,1284,273,52.51534,11.16564
+serial,different,45563,24305,4371,53.34372,9.59331
