@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>一声没响，转弯还在吗？ · 民歌听谱</title>
+<style>
+:root{--ink:#182e31;--sub:#496265;--accent:#006a61;--clay:#a14020;--paper:#f6f4ec;--line:#cdd7d3}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.7 system-ui,"PingFang SC","Microsoft YaHei",sans-serif}
+main{max-width:1000px;margin:auto;padding:30px 36px 60px}
+header,nav,.tools,.legend,.row{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+header{justify-content:space-between;font-size:14px;letter-spacing:.07em;border-bottom:1px solid var(--line);padding-bottom:15px}
+h1,h2,h3{font-family:Georgia,"Songti SC",serif;line-height:1.25;text-wrap:balance}h1{font-size:clamp(30px,5vw,48px);margin:.8em 0 .35em}
+h2{font-size:27px;margin:0 0 10px}h3{font-size:21px;margin:0}p{margin:8px 0 16px}a{color:var(--accent);text-underline-offset:4px}
+button{cursor:pointer;font:inherit;font-size:15px;color:var(--ink);border:1px solid #aabeb9;background:#fff;padding:9px 15px;border-radius:6px}
+button:hover{border-color:var(--accent);box-shadow:0 2px 6px #1334}
+button[aria-pressed=true],button.primary{background:var(--accent);color:white;border-color:var(--accent)}
+button:focus-visible,input:focus-visible{outline:3px solid #c87810;outline-offset:3px}
+nav{margin:20px 0}article{background:#fff;border:1px solid var(--line);border-radius:12px;padding:24px 28px}
+small,.legend,footer{color:var(--sub);font-size:14px}.legend{justify-content:space-between;margin:6px 0 14px}
+#staff{width:100%;max-height:174px;object-fit:contain;display:block;margin:12px 0}
+#plot{width:100%;display:block}#comment{min-height:3em;background:#f3f8f6;padding:10px 15px;margin-bottom:6px;border-left:3px solid var(--accent)}
+#time{font-variant-numeric:tabular-nums;color:var(--sub);font-size:14px}
+input{accent-color:var(--accent);flex:1;min-width:90px}
+section{margin-top:38px}#steps{width:100%;margin:15px 0;display:grid;grid-template-columns:repeat(16,1fr);gap:4px}
+.cell{background:#e5efeb;color:var(--ink);padding:6px 0;text-align:center;font-size:14px;border-radius:4px;font-variant-numeric:tabular-nums}
+.cell em{display:block;font-size:11px;opacity:.8;font-style:normal}.covered{background:#e4e6eb;color:#505965}.new{color:#90391b;background:#fae6da}
+footer{margin-top:32px;border-top:1px solid var(--line);padding-top:14px}
+@media(max-width:670px){main{padding:16px 12px 38px}article{padding:16px 12px}button{font-size:14px;padding:9px 10px}nav,.tools{gap:6px}
+#steps{grid-template-columns:repeat(8,1fr)}#staff{margin:4px 0}.tools input{order:3;flex-basis:100%}h2{font-size:23px}#plot{min-height:106px}header{letter-spacing:0}}
+</style>
+<main>
+<header><strong>音乐与数学　第三题</strong><a href="第三题研究报告.pdf">阅读全文 ↗</a></header>
+<h1>一声没响，转弯还在吗？</h1>
+<p>先听原谱，再听遮住一半后补出来的版本。留意第 1 秒附近，旋律往下走了一步，又走了回来。第二遍还能听到吗？</p>
+<nav id="songs" aria-label="选择谱例"></nav>
+<article>
+<h2 id="name"></h2>
+<div class="tools" id="variants" aria-label="选择版本"></div>
+<img id="staff" alt="当前片段的五线谱">
+<div class="legend"><span id="tip"></span><a id="xml">打开可编辑乐谱</a></div>
+<svg id="plot" viewBox="0 0 800 132" role="img" aria-label="音高随时间变化，竖线为播放位置"></svg>
+<div class="tools"><button id="play" class="primary">播放</button><button id="ab">原谱 → 重建</button><input aria-label="播放进度" id="seek" type="range" min="0" max="5" step=".01" value="0"><span id="time">0.00 / 5 秒</span><a id="wav">音频</a></div>
+<p id="comment" aria-live="polite"></p><small id="fraction"></small>
+<audio id="player" preload="auto"></audio>
+</article>
+<section>
+<h2>这八拍里，电脑怎样一步步填空？</h2>
+<p>拖动滑块，看海南这段旋律怎样被盖住，再被补回。前十步，每格按事先抽到的时间消失。后十步，电脑重新抽签决定先填哪里。已经写下的答案会一直留下，猜错了也一样。这次第 8 格没有被盖住。请看第 14 格，原谱在这里重复前一个音，填完以后呢？</p>
+<article>
+<div class="row"><h3 id="phase"></h3><span id="holes"></span></div>
+<div id="steps"></div>
+<div class="tools"><button id="begin">原谱</button><button id="mask">遮到一半</button><input id="progress" aria-label="加噪与还原步数" type="range" min="0" max="20" value="10"><button id="end">填完</button></div>
+<p><small>每格上方的数字是格号。问号是没给出的内容，横线让上一个音继续响，圆圈是休止。橙色代表电脑新填的格子。期望遮盖一半，实际格数由抽签决定。</small></p>
+<div id="result"></div>
+</article>
+</section>
+<footer>上方的十段音频来自原实验，均为合成音。北京选了表现较好的片段，海南选了较差的片段，不能用两首歌给两个地区排名。下方记录来自同一模型在 CPU 上的一次新抽样，和上方录音的答案可能不同。格号从 0 开始。<br><a href="results/checks/trace.json">查看这一次抽签和填空的完整记录</a></footer>
+</main>
+<script src="appendix/listen-data.js"></script>
+<script>
+const $=id=>document.getElementById(id),player=$("player");
+const names=["海南《我造机器你产粮》","北京《十里长亭》","从空白开始生成"];
+const help=[
+ ["第 6、8、10 格依次是 D5、C5、D5。中间这个音低一点，听起来像转了个弯。","只盖到了一个起音，它恰好在结尾。前面的起伏没有受影响。","第 8 格本该响起 C5，电脑让前一个 D5 继续响。漏掉一声，原来的下行和上行就都消失了。","26 个空里填对了 17 个，但 9 个被遮住的起音没有一个猜中原来的音高。填对延音也能得分。"],
+ ["注意开头长音后约 0.63 到 1.25 秒的停顿，再听第 18 格开始的三个音。","开头的音跨过了原来的停顿。往后听，还能听到许多相似的起伏。","第 18 格的 C5 变成了更高的 E5，后面仍接 A4、G4。音高错了，两次下行都保住了。","开头和原谱一样，但第 8 格开始的旋律已经往更低的地方走了。"],
+ ["约 2.19 秒有半拍停顿。后半段连续弹出两个 G5，再从 E5 落到 D5。","从 1.56 秒左右开始，G4 持续两秒多，接着向上跳了九个半音到 E5。随后有两格延音找不到可以延续的音，播放时按休止处理。"]];
+let song=0,version=0,queue=null;
+function buttons(id,labels,which,action){
+ const box=$(id);box.replaceChildren();
+ labels.forEach((label,i)=>{const b=document.createElement("button");b.textContent=label;b.setAttribute("aria-pressed",i===which);b.onclick=()=>{action(i);box.children[i].focus()};box.append(b)});
+}
+function pitch(n){return n===130?"?":n===129?"—":n===128?"○":["C","C♯","D","D♯","E","F","F♯","G","G♯","A","A♯","B"][n%12]+(Math.floor(n/12)-1)}
+function plot(x,mask){
+ const ex=music.examples[1-song];
+ const series=ex?[ex.ref,...Object.values(ex.variants).map(r=>r.pred)]:music.generated;
+ const notes=series.flat().filter(v=>v<128),lo=Math.min(...notes),hi=Math.max(...notes);
+ let s="";
+ for(let i=0;i<32;i++){
+ const p=25*i;
+ if(mask[i])s+='<rect x="'+p+'" y="0" width="25" height="110" fill="#e7eef2"/>';
+ if(i%4===0)s+='<path d="M'+p+' 0v110" stroke="#b9cbc8"/><text x="'+(p+2)+'" y="128" font-size="17" fill="#496265">'+i+'</text>';
+ if(x[i]>=128)continue;
+ let j=i+1;while(x[j]===129)j++;
+ const y=96-82*(x[i]-lo)/Math.max(1,hi-lo),color=mask[i]?"#ae431f":"#006a61";
+ s+='<g fill="'+color+'"><title>第 '+i+' 格 '+pitch(x[i])+'</title><rect x="'+(p+2)+'" y="'+(y-3)+'" width="'+(25*(j-i)-6)+'" height="6"/><circle cx="'+(p+4)+'" cy="'+y+'" r="5"/></g>';
+ }
+ $("plot").innerHTML=s+'<path id="cursor" d="M0 0v110" stroke="#182e31" stroke-width="3"/>';
+}
+function select(i,v,keepQueue=false){
+ if(!keepQueue)queue=null;
+ player.pause();song=i;version=v;
+ const isNew=i===2,ex=music.examples[1-i],k=[0,4,10,16][v],item=!isNew&&v?ex.variants[k]:null;
+ const stem="appendix/"+(isNew?"generated_"+"AB"[v]:ex.region+(v?"_reconstruction_"+(k*5):"_original"));
+ buttons("songs",["海南 · 少了一个音","北京 · 音高变了","生成 · 两个例子"],song,j=>select(j,0));
+ buttons("variants",isNew?["生成 A","生成 B"]:["原谱","遮 20%","遮 50%","遮 80%"],v,j=>select(song,j));
+ $("name").textContent=names[i];$("ab").hidden=isNew;
+ $("staff").src=stem+".svg";$("xml").href=stem+".musicxml";$("wav").href=player.src=stem+".wav";
+ $("comment").textContent=help[i][v];
+ $("tip").textContent=item?"浅色背景是遮盖格，橙点是补出的起音。":"点越高，音越高。线越长，音响得越久。";
+ $("fraction").textContent=item?"实际盖住 "+item.counts[1]+" / 32 格，受影响的 "+item.counts[5]+" 对音里，有 "+item.counts[4]+" 对保住了两端起音和方向。":isNew?"从 32 个空格生成，没有唯一的标准答案。":"每段 5 秒。点“原谱 → 重建”连续听两遍，默认对比 50% 档。";
+ plot(isNew?music.generated[v]:item?item.pred:ex.ref,item?item.mask:[]);tick();
+}
+function tick(){const t=player.currentTime||0;$("seek").value=t;$("time").textContent=t.toFixed(2)+" / 5 秒";$("cursor").setAttribute("transform","translate("+160*t+" 0)")}
+function play(){player.play().catch(e=>{if(e.name!=="AbortError")$("fraction").textContent="请解压整个仓库，确保本页与 appendix 文件夹放在一起。"});}
+$("play").onclick=()=>{queue=null;if(player.paused)play();else player.pause()};
+$("ab").onclick=()=>{queue=version||2;select(song,0,true);play()};
+player.onplay=()=>{$("play").textContent="暂停"};player.onpause=()=>{$("play").textContent="播放"};
+player.onended=()=>{if(queue){select(song,queue);play()}};
+player.ontimeupdate=tick;$("seek").oninput=e=>{player.currentTime=Number(e.target.value);tick()};
+function show(t){
+ const d=music.trace,x=t<=10?d.ref.map((v,i)=>d.first[i]<=t?130:v):d.reverse[t-10];
+ $("progress").value=t;$("phase").textContent=t===0?"原谱":t<=10?"加噪第 "+t+" 步":"填空第 "+(t-10)+" 步";
+ $("holes").textContent="还有 "+x.filter(v=>v===130).length+" 个空";
+ $("steps").innerHTML=x.map((n,i)=>'<div class="cell '+(n===130?'covered':t>10&&d.first[i]<=10?'new':'')+'"><em>'+i+'</em>'+pitch(n)+'</div>').join("");
+ $("result").textContent="第 12、14、16 格　"+[12,14,16].map(i=>pitch(x[i])).join(" → ")+"　（原谱 E5 → E5 → D5）";
+}
+$("progress").oninput=e=>show(Number(e.target.value));$("begin").onclick=()=>show(0);$("mask").onclick=()=>show(10);$("end").onclick=()=>show(20);
+select(0,0);show(10);
+</script>
+</html>

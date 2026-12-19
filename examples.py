@@ -1,6 +1,7 @@
 import argparse
 import json
 import wave
+import warnings
 from importlib.resources import files
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -123,14 +124,21 @@ def measure_totals(records, region, step, method):
     return np.sum([row["counts"][method] for row in records if row["region"] == region and row["step"] == step], axis=0)
 
 
-def set_type():
+def set_type(custom=None):
     candidates = [Path("C:/Windows/Fonts/msyh.ttc"),
-                  Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc")]
+                  Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+                  Path("/System/Library/Fonts/STHeiti Medium.ttc")]
+    if custom is not None:
+        if not custom.is_file():
+            raise FileNotFoundError(custom)
+        candidates.insert(0, custom)
     for font in candidates:
         if font.exists():
             font_manager.fontManager.addfont(font)
             plt.rcParams["font.family"] = font_manager.FontProperties(fname=font).get_name()
             break
+    else:
+        warnings.warn("Chinese labels may not render. Specify a CJK font file with --font.")
     plt.rcParams["axes.unicode_minus"] = False
 
 
@@ -138,7 +146,7 @@ def curves(summary, out):
     fig, axes = plt.subplots(1, 2, figsize=(8.4, 3.0), layout="constrained")
     rates = [20, 50, 80]
     markers = {"diffusion": "o", "one_pass": "D", "unigram": "s"}
-    for axis, label, k in zip(axes, ("遮盖起奏音精确率", "旋律轮廓正确率"), (2, 4)):
+    for axis, label, k in zip(axes, ("遮盖起音的音高命中率", "旋律轮廓正确率"), (2, 4)):
         for method, name in METHODS.items():
             values = [measure_totals(summary["scores"], "all", t, method) for t in (4, 10, 16)]
             axis.plot(rates, [100 * v[k] / v[k + 1] for v in values],
@@ -185,7 +193,9 @@ def main():
     cli = argparse.ArgumentParser()
     cli.add_argument("--results", type=Path, default=Path("results"))
     cli.add_argument("--out", type=Path, default=Path("appendix"))
+    cli.add_argument("--font", type=Path, help="Path to a CJK font for labels")
     args = cli.parse_args()
+    set_type(args.font)
     out = args.out
     out.mkdir(parents=True, exist_ok=True)
     summary = json.loads((args.results / "experiment.json").read_text(encoding="utf-8"))
@@ -211,7 +221,6 @@ def main():
         if not toolkit.loadData(score.read_text(encoding="utf-8")):
             raise ValueError(f"Could not render {score}")
         (out / (name + ".svg")).write_text(toolkit.renderToSVG(1), encoding="utf-8")
-    set_type()
     curves(summary, out)
     for example in summary["examples"]:
         rolls(example, out / (example["region"] + "_roll.png"))
