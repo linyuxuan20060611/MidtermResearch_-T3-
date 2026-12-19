@@ -32,7 +32,7 @@
             border-bottom: 1px solid var(--line);
             padding-bottom: 15px;
         }
-        h1, h2, h3 { font-family: Cambria, "Songti SC", serif; line-height: 1.25; text-wrap: balance; }
+        h1, h2, h3 { font-family: "Source Han Serif SC", "Songti SC", serif; line-height: 1.25; text-wrap: balance; }
         h1 { font-size: clamp(28px, 5vw, 42px); margin: .8em 0 .35em; }
         h2 { font-size: 27px; margin: 0 0 10px; }
         h3 { font-size: 21px; margin: 0; }
@@ -101,7 +101,7 @@
         <a href="第三题研究报告.pdf">研究报告（PDF）</a>
     </header>
     <h1>民歌旋律的扰动与重建</h1>
-    <p>附件 A、B 分别为北京、海南的原谱及三档重建。附件 C 为两个全遮盖生成片段。各段长 5 秒，统一按每分钟 96 个四分音符合成。</p>
+    <p>附件 A、B 分别为北京、海南的原谱及三档重建。附件 C 为两个全遮盖生成片段。附件 D 对照两种填音顺序。各段长 5 秒，统一按每分钟 96 个四分音符合成。</p>
     <nav id="songs" aria-label="选择谱例"></nav>
     <article>
         <h2 id="name"></h2>
@@ -112,6 +112,7 @@
         <div class="tools">
             <button id="play" class="primary">播放</button>
             <button id="ab">原谱 → 重建</button>
+            <button id="all">原谱 → 三档重建</button>
             <input aria-label="播放进度" id="seek" type="range" min="0" max="5" step=".01" value="0">
             <span id="time">0.00 / 5 秒</span>
             <a id="wav">WAV 音频</a>
@@ -138,7 +139,7 @@
     </section>
     <footer>
         附件 A、B 按第一次重复中 50% 档的轮廓正确率选取，北京、海南分别取各卷约第 75 和第 25 百分位。两个谱例用于说明局部轮廓的保留与丢失。
-        逐步去噪示例取自 CPU 补充实验，遮盖位置与附件 B 不同。
+        逐步去噪示例取自 CPU 补充实验，遮盖位置与附件 B 不同。附件 D 选用两版只有一格不同的第 8 号片段。
         <a href="results/checks/trace.json">各步采样记录</a>
     </footer>
 </main>
@@ -147,7 +148,7 @@
 const REST = 128, HOLD = 129, MASK = 130;
 const KEYS = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"];
 const LEVELS = [0, 4, 10, 16];
-const NAMES = ["北京《十里长亭》", "海南《我造机器你产粮》", "全遮盖生成片段"];
+const NAMES = ["北京《十里长亭》", "海南《我造机器你产粮》", "全遮盖生成片段", "同一步内的填音顺序"];
 const NOTES = [
     [
         "开头约 0.63–1.25 秒有一拍休止。第 18、20、22 格的 C5–A4–G4 连续下行。",
@@ -157,19 +158,23 @@ const NOTES = [
     ],
     [
         "第 6、8、10 格的 D5–C5–D5 先下行后上行。中间的 C5 在约 1.25 秒处起奏。",
-        "仅第 30 格的起奏音被遮盖。重建时前一个 E5 延长，原谱末尾的 D5 未起奏。",
-        "第 8 格的 C5 未起奏，前一个 D5 延长至第 10 格再起奏。原谱的下行和上行均未保留。",
-        "26 个遮盖格中有 17 个符号填对，9 个被遮盖的起奏音均未恢复原音高。"
+        "第 6、8、10 格仍是 D5、C5、D5。唯一被遮住的起奏在第 30 格，原来的 D5 变成了延音，所以这一段得了 0/1。",
+        "第 6 格的 D5 占了第 8 格 C5 的位置。第 10 格又响起 D5，原来先下后上的转折消失了。",
+        "第 6、8 格都在延长第 4 格的 G3。到第 10 格，响起的是低了一个八度的 D4。填对的 17 格全是延音。"
     ],
     [
         "约 2.19 秒处有半拍休止。后半段 G5 重复起奏，随后 E5–D5 下行。",
         "约 1.56 秒起，G4 持续约 2.03 秒，随后上行九个半音到 E5。其后两格悬空延音按休止处理。"
+    ],
+    [
+        "两个音一起填。开头 A4 响一拍，接着落到 D4，一下低了七个半音。听第 0.63 秒的第二个音。",
+        "每填一格就重读乐谱。开头 A4 之后又响了一次 A4。两版只有第 4 格不同，后面都接 G4。"
     ]
 ];
 
 const element = id => document.getElementById(id);
 const player = element("player");
-let song = 0, version = 0, nextVersion = null;
+let song = 0, version = 0, queue = [];
 
 function buttons(id, labels, selected, action) {
     const box = element(id);
@@ -194,7 +199,8 @@ function pitch(token) {
 }
 
 function plot(tokens, mask, example) {
-    const series = example ? [example.ref, ...Object.values(example.variants).map(v => v.pred)] : music.generated;
+    const series = example ? [example.ref, ...Object.values(example.variants).map(v => v.pred)]
+                           : song === 3 ? Object.values(music.comparison) : music.generated;
     const notes = series.flat().filter(n => n < REST);
     const low = Math.min(...notes), high = Math.max(...notes);
     const lines = [];
@@ -218,19 +224,24 @@ function plot(tokens, mask, example) {
     element("plot").innerHTML = lines.join("");
 }
 
-function select(index, variant, follow = null) {
+function select(index, variant, follow = []) {
     player.pause();
     song = index;
     version = variant;
-    nextVersion = follow;
+    queue = follow;
     const example = music.examples[index];
     const step = LEVELS[variant];
     const item = example && step ? example.variants[step] : null;
-    const labels = example ? ["原谱", "20% 重建", "50% 重建", "80% 重建"] : ["生成 A", "生成 B"];
-    buttons("songs", ["附件 A　北京", "附件 B　海南", "附件 C　生成"], index, i => select(i, 0));
+    const labels = example ? ["原谱", "20% 重建", "50% 重建", "80% 重建"]
+                         : index === 3 ? ["同时填入", "逐格重读"] : ["生成 A", "生成 B"];
+    const titles = ["附件 A　北京", "附件 B　海南", "附件 C　生成"];
+    if (music.comparison) titles.push("附件 D　填音顺序");
+    buttons("songs", titles, index, i => select(i, 0));
     buttons("variants", labels, variant, i => select(index, i));
     element("name").textContent = NAMES[index];
-    element("ab").hidden = !example;
+    element("ab").hidden = index === 2;
+    element("ab").textContent = index === 3 ? "同时填入 → 逐格重读" : "原谱 → 重建";
+    element("all").hidden = !example;
     element("comment").textContent = NOTES[index][variant];
 
     let name, tokens, mask = [];
@@ -239,11 +250,16 @@ function select(index, variant, follow = null) {
         tokens = item.pred;
         mask = item.mask;
         const [, covered, , , correct, affected] = item.counts;
-        element("fraction").textContent = `实际遮盖 ${covered} 格，受影响的 ${affected} 对起奏音中有 ${correct} 对恢复原方向。`;
+        element("fraction").textContent = `32 格中实际遮盖 ${covered} 格，受影响的 ${affected} 对起奏音中有 ${correct} 对恢复原方向。`;
     } else if (example) {
         name = example.region + "_original";
         tokens = example.ref;
         element("fraction").textContent = "选择“原谱 → 重建”可连续播放原谱与重建片段，默认对照 50% 档。";
+    } else if (index === 3) {
+        const method = variant ? "serial" : "parallel";
+        name = "sampling_" + method;
+        tokens = music.comparison[method];
+        element("fraction").textContent = "两版用同一个模型。第 0、4 格都在反向采样的 t = 4 时填入。";
     } else {
         name = "generated_" + "AB"[variant];
         tokens = music.generated[variant];
@@ -287,19 +303,22 @@ function show(t) {
 
 function main() {
     element("play").onclick = () => {
-        nextVersion = null;
         if (player.paused) play();
         else player.pause();
     };
     element("ab").onclick = () => {
-        select(song, 0, version || 2);
+        select(song, 0, [song === 3 ? 1 : version || 2]);
+        play();
+    };
+    element("all").onclick = () => {
+        select(song, 0, [1, 2, 3]);
         play();
     };
     player.onplay = () => element("play").textContent = "暂停";
     player.onpause = () => element("play").textContent = "播放";
     player.onended = () => {
-        if (nextVersion !== null) {
-            select(song, nextVersion);
+        if (queue.length) {
+            select(song, queue[0], queue.slice(1));
             play();
         }
     };

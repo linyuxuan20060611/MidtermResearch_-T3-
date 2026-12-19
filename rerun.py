@@ -81,6 +81,17 @@ def pair_counts(clean, mask, pred):
     ], dtype=int)
 
 
+def common_pairs(clean, mask, first, second):
+    notes = np.flatnonzero(clean < ex.REST)
+    a, b = notes[:-1], notes[1:]
+    use = mask[a] | mask[b]
+    for pred in (first, second):
+        use &= (pred[a] < ex.REST) & (pred[b] < ex.REST)
+    direction = np.sign(clean[b] - clean[a])
+    correct = [(use & (np.sign(x[b] - x[a]) == direction)).sum() for x in (first, second)]
+    return [use.sum(), *correct]
+
+
 def position_sample(train, test, rng):
     pred = torch.empty_like(test)
     for i in range(4):
@@ -118,6 +129,7 @@ def predictions(model, train, noisy, step, rep, index, trace):
 def evaluate(model, train, test, idx, trace):
     clean = test.numpy()
     counts = np.empty((len(LEVELS), 3, len(test), len(METHODS), len(FIELDS)), dtype=np.uint8)
+    shared = np.empty((len(LEVELS), 3, len(test), 3), dtype=np.uint8)
     for k, step in enumerate(LEVELS):
         for rep in range(3):
             rng = torch.Generator().manual_seed(30100 + rep)
@@ -128,14 +140,16 @@ def evaluate(model, train, test, idx, trace):
                 if not torch.equal(first <= step, missing):
                     raise ValueError("Inconsistent mask in the example")
                 trace["first"] = first[idx].tolist()
-            methods = predictions(model, train, noisy, step, rep, idx, trace)
-            for j, pred in enumerate(methods):
+            methods = dict(zip(METHODS, predictions(model, train, noisy, step, rep, idx, trace), strict=True))
+            shared[k, rep] = [common_pairs(y, m, x, z) for y, m, x, z in
+                              zip(clean, mask, methods["diffusion"], methods["position"])]
+            for j, pred in enumerate(methods.values()):
                 values = np.array([pair_counts(y, m, x) for y, m, x in zip(clean, mask, pred)])
                 if not np.array_equal(values[:, [3, 0]], ex.metrics(clean, mask, pred)[:, 4:]):
                     raise ValueError("Inconsistent contour counts")
                 counts[k, rep, :, j] = values
             print(f"CPU {step * 5}% repeat {rep + 1}/3", flush=True)
-    return counts
+    return counts, shared
 
 
 def run(data, out):
@@ -154,7 +168,10 @@ def run(data, out):
                if (r, p, offset) == (trace["region"], trace["name"], trace["offset"]))
     if test[idx].tolist() != trace["ref"]:
         raise ValueError("Test example differs from the original score")
-    counts = evaluate(model, samples["train"], test, idx, trace)
+    counts, shared = evaluate(model, samples["train"], test, idx, trace)
+    distances = [np.abs(np.diff(x[x < ex.REST])) for x in test.numpy()]
+    np.savez_compressed(out / "onsets.npz", shared=shared,
+                        distances=np.bincount(np.concatenate(distances), minlength=128))
     np.savez_compressed(out / "counts.npz", counts=counts, steps=LEVELS, methods=METHODS, fields=FIELDS)
     info = dict(python=platform.python_version(), torch=torch.__version__, numpy=np.__version__,
                 device="cpu", architecture=platform.machine(), threads=torch.get_num_threads(),

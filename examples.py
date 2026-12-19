@@ -12,6 +12,8 @@ from matplotlib import font_manager
 import numpy as np
 import verovio
 
+from listen_data import comparison
+
 REST, HOLD = 128, 129
 KEYS = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 TYPES = {1: ("16th", False), 2: ("eighth", False), 3: ("eighth", True),
@@ -210,6 +212,9 @@ def main():
             examples[f"{region}_reconstruction_{int(step) * 5:02d}"] = values["pred"]
     for suffix, index in zip(("A", "B"), summary["selected"]):
         examples[f"generated_{suffix}"] = generated[index]
+    if (args.results / "checks/generation.npz").exists():
+        for method, tokens in comparison(args.results).items():
+            examples["sampling_" + method] = tokens
     for name, tokens in examples.items():
         score = out / (name + ".musicxml")
         make_score(tokens, score)

@@ -12,8 +12,9 @@ import torch
 
 import analysis
 import experiment as ex
-from listen_data import bundle
-from rerun import overlap, pair_counts
+import intervals
+from listen_data import bundle, comparison
+from rerun import common_pairs, overlap, pair_counts
 from stability import SEEDS, training_rows
 
 ROOT = Path("results")
@@ -61,6 +62,20 @@ class Metrics(unittest.TestCase):
         counts[:, :, 1, 0, 3] = 2
         for row in analysis.paired(rows, counts):
             self.assertEqual([row[k] for k in ("delta_pp", "low_pp", "high_pp")], [50., 50., 50.])
+
+    def test_common_onsets(self):
+        x = np.array([60, 64, 67, 65])
+        y = np.array([60, 63, 61, ex.HOLD])
+        z = np.array([ex.HOLD, 64, 68, 60])
+        mask = np.ones(4, dtype=bool)
+        self.assertEqual(common_pairs(x, mask, y, z), [1, 0, 1])
+        mask[1:3] = False
+        self.assertEqual(common_pairs(x, mask, y, z), [0, 0, 0])
+
+    def test_fill_steps(self):
+        seq = np.array([69, 129, 62, 64, 128, 64], dtype=np.uint8)
+        steps = np.array([3, 1, 3, 2, 2, 1])
+        self.assertEqual(analysis.step_counts(seq, steps), [3, 1, 1, 1, 0, 1])
 
     def test_repeated_pitch(self):
         y = np.array([70, 70])
@@ -139,6 +154,44 @@ class Archive(unittest.TestCase):
         self.assertEqual(len(set(map(tuple, self.gen))), self.study["generation"]["unique"])
         self.assertEqual((MEDIA / "listen-data.js").read_text(encoding="utf-8"), bundle(ROOT))
 
+    def test_generation_order(self):
+        model = ex.Denoiser()
+        model.load_state_dict(torch.load(ROOT / "model.pt", weights_only=True, map_location="cpu"))
+        model.eval()
+        seed = intervals.SEEDS[0]
+        rng = torch.Generator().manual_seed(seed)
+        order = torch.Generator().manual_seed(seed + 10000)
+        first, second, steps = intervals.generate(model, rng, order, batch=8)
+        full = torch.full((8, ex.LENGTH), ex.MASK, dtype=torch.long)
+        trace = []
+        ref = ex.restore(model, full, ex.STEPS, torch.Generator().manual_seed(seed), trace=trace)
+        np.testing.assert_array_equal(first, ref.numpy())
+        np.testing.assert_array_equal(steps, (torch.stack(trace) != ex.MASK).sum(dim=0).numpy())
+        self.assertFalse(np.any(second >= ex.MASK))
+        with np.load(CHECKS / "generation.npz", allow_pickle=False) as data:
+            np.testing.assert_array_equal(data["seeds"], intervals.SEEDS)
+            self.assertEqual(data["parallel"].shape, (4096, 32))
+            self.assertEqual(data["serial"].shape, data["parallel"].shape)
+            self.assertEqual(data["steps"][8, [0, 4]].tolist(), [4, 4])
+            a, b = data["parallel"][8], data["serial"][8]
+            self.assertEqual(np.flatnonzero(a != b).tolist(), [4])
+            self.assertEqual((a[0], a[4], b[4], a[6]), (69, 62, 69, 67))
+
+    def test_shared_counts(self):
+        for row in read_csv(CHECKS / "distances.csv"):
+            record = self.study["generation"][row["method"]]
+            self.assertEqual(int(row["intervals"]), record["intervals"])
+            self.assertEqual(int(row["large"]), record["large"])
+        with np.load(CHECKS / "onsets.npz", allow_pickle=False) as z:
+            shared = z["shared"].sum(axis=(1, 2))
+            self.assertEqual(z["distances"].sum(), self.study["generation"]["real"]["intervals"])
+        for item, total in zip(read_csv(CHECKS / "common.csv"), shared, strict=True):
+            self.assertEqual(total.tolist(), [int(item[k]) for k in
+                                              ("common", "diffusion_correct", "position_correct")])
+        self.assertEqual(shared[2].tolist(), [11167, 4680, 4666])
+        self.assertEqual([self.study["examples"][1]["variants"][k]["counts"][4:]
+                          for k in ("4", "10", "16")], [[0, 1], [1, 9], [0, 9]])
+
     def test_examples_and_audio(self):
         examples = {}
         for example in self.study["examples"]:
@@ -152,7 +205,9 @@ class Archive(unittest.TestCase):
                 examples[name + "_reconstruction_" + str(5 * int(step))] = x
         for letter, i in zip("AB", self.study["selected"]):
             examples["generated_" + letter] = self.gen[i]
-        self.assertEqual(len(examples), 10)
+        for method, seq in comparison(ROOT).items():
+            examples["sampling_" + method] = np.array(seq)
+        self.assertEqual(len(examples), 12)
         for name, seq in examples.items():
             with self.subTest(name=name):
                 notes = presented(seq)
@@ -181,7 +236,7 @@ class Archive(unittest.TestCase):
         tables = [[["".join(t.text or "" for t in c.findall(".//{*}t")) for c in r.findall("{*}tc")]
                    for r in tbl.findall("{*}tr")] for tbl in root.findall(".//{*}tbl")]
         source = [r for r in analysis.original_tables(ROOT) if r["repeat"] == "pooled"]
-        self.assertEqual(len(tables), 7)
+        self.assertEqual(len(tables), 10)
         for record, cells in zip(source, tables[1][1:], strict=True):
             self.assertEqual([f'{record[k]:.2f}%' for k in ("token_pct", "pitch_pct", "contour_pct")],
                              cells[2:])
@@ -190,13 +245,24 @@ class Archive(unittest.TestCase):
             self.assertEqual([f'{100 * g[k] / g["intervals"]:.2f}%' for k in ("up", "down", "flat", "large")],
                              cells[3:])
         cpu = [r for r in read_csv(CHECKS / "summary.csv") if r["subset"] == "all"]
-        for r, cells in zip(cpu[::4], tables[3][1:], strict=True):
+        for r, cells in zip(cpu[::4], tables[4][1:], strict=True):
             self.assertEqual([f"{float(r[k]):.2f}%" for k in ("retention_pct", "conditional_pct", "contour_pct")],
                              cells[2:])
-        for r, cells in zip(cpu[3::4], tables[4][1:], strict=True):
+        for r, cells in zip(cpu[3::4], tables[5][1:], strict=True):
             self.assertEqual(f"{float(r['contour_pct']):.2f}%", cells[1])
+        sampling = read_csv(CHECKS / "sampling.csv")
+        for i, cells in zip((0, 3), tables[3][1:], strict=True):
+            row, same = sampling[i:i+2]
+            self.assertEqual(cells[1:4], [f"{int(row['intervals']):,}", f"{int(row['large']):,}",
+                                          f"{float(row['large_pct']):.2f}%"])
+            self.assertIn(f"{float(same['large_pct']):.2f}%", cells[4])
+        common = read_csv(CHECKS / "common.csv")
+        for row, cells, fixed in zip(common, tables[6][1:], tables[7][1:], strict=True):
+            self.assertEqual(cells[1], f"{int(row['common']):,}")
+            self.assertEqual(cells[2:4], [f"{float(row[k]):.2f}%" for k in ("diffusion_pct", "position_pct")])
+            self.assertEqual(fixed[4], f"{float(row['fixed_pct']):.2f}%")
         fits = read_csv(ROOT / "refits/stability.csv")
-        for seed, cells in zip(SEEDS, tables[5][2:], strict=True):
+        for seed, cells in zip(SEEDS, tables[8][2:], strict=True):
             rs = [r for r in fits if int(r["seed"]) == seed and r["method"] != "unigram"]
             diffs = [100 * (int(a["correct"]) - int(b["correct"])) / int(a["affected"])
                      for a, b in zip(rs[::2], rs[1::2])]
