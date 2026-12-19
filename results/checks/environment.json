@@ -1,0 +1,9 @@
+{
+  "python": "3.11.9",
+  "torch": "2.9.0",
+  "numpy": "2.1.3",
+  "device": "cpu",
+  "architecture": "arm64",
+  "threads": 4,
+  "model_sha256": "39ebad07544d35c7707a13080fef64bc0e562c2c54825fb045ac0a54ca9ae1b2"
+}

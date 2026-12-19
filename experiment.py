@@ -137,8 +137,8 @@ def loss_items(model, clean, step, rng):
     return (losses * missing).sum(), missing.sum()
 
 
-def fit(model, train, valid, out, epochs):
-    rng = torch.Generator(device=train.device).manual_seed(SEED)
+def fit(model, train, valid, out, epochs, train_seed=SEED):
+    rng = torch.Generator(device=train.device).manual_seed(train_seed)
     optimizer = torch.optim.AdamW(model.parameters(), lr=.002)
     history, best = [], float("inf")
     for epoch in range(1, epochs + 1):
@@ -179,7 +179,7 @@ def draw(logits, rng):
 
 
 @torch.no_grad()
-def restore(model, noisy, step, rng, once=False):
+def restore(model, noisy, step, rng, once=False, trace=None):
     x = noisy
     for t in range(step, 0, -1):
         time = torch.full((len(x),), t, dtype=torch.long, device=x.device)
@@ -187,6 +187,8 @@ def restore(model, noisy, step, rng, once=False):
         if not once and t > 1:
             reveal &= torch.rand(x.shape, device=x.device, generator=rng) < 1 / t
         x = torch.where(reveal, draw(model(x, time), rng), x)
+        if trace is not None:
+            trace.append(x.clone())
         if once:
             break
     return x

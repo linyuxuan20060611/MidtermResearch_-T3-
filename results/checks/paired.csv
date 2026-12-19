@@ -1,0 +1,10 @@
+mask_pct,comparison,delta_pp,low_pp,high_pp
+20,diffusion-one_pass,0.3472,-0.46606,1.15854
+20,diffusion-unigram,12.53804,11.65794,13.37953
+20,diffusion-position,8.08692,7.08797,9.02745
+50,diffusion-one_pass,0.22958,-0.28552,0.75007
+50,diffusion-unigram,9.41635,8.79689,10.02887
+50,diffusion-position,5.35491,4.70771,5.98616
+80,diffusion-one_pass,0.61368,0.23918,0.98421
+80,diffusion-unigram,6.34616,5.76967,6.94122
+80,diffusion-position,2.53759,2.05372,2.99946
